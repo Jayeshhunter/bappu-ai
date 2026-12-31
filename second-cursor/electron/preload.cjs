@@ -6,5 +6,6 @@ contextBridge.exposeInMainWorld('bappuOverlay', {
   transcribe: () => ipcRenderer.invoke('overlay:transcribe'),
   cancel: () => ipcRenderer.invoke('overlay:cancel'),
   openSource: url => ipcRenderer.invoke('overlay:open-source', url),
-  ask: request => ipcRenderer.invoke('overlay:ask', {question:request.question, model:request.model, includeScreen:request.includeScreen===true,webResearch:request.webResearch===true}),
+  onProgress: callback => {const listener=(_event,value)=>callback(value);ipcRenderer.on('overlay:progress',listener);return ()=>ipcRenderer.removeListener('overlay:progress',listener);},
+  ask: request => ipcRenderer.invoke('overlay:ask', {question:request.question, model:request.model, approved:request.approved===true}),
 });

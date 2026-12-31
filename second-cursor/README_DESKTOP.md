@@ -19,17 +19,19 @@ For an existing build, `npm.cmd run desktop:launch` opens the floating window di
 - Tap the small arrow to expand the panel without recording, type a question, and press the send button.
 - Select a loaded model. The default favors Qwen3-VL-4B when available.
 - The answer appears below the input. The model name and elapsed time appear alongside the answer.
-- "Include desktop screenshot" is opt-in, read-only, and sends the image only to local LM Studio. It may contain the opened overlay. No model actions are executed by this feature.
-- Minimize or close the panel from its header. Cancel stops the local client/recording; inference already accepted by LM Studio may take longer to stop.
+- Ask naturally. Bappu selects chat, screen reading, visible Chrome tools, safe file tools or guarded desktop actions automatically. No task/provider selection.
+- Chrome browsing uses the installed browser in an isolated session; public web searches and source reading are not limited to smartphones. It may navigate observed links, search a website, scroll or click safe browsing controls. It stops on verification, login, checkout or unsafe actions.
+- If the request requires executing local actions, Bappu shows the proposed scope for approval. Approved routine actions may open an exactly registered app and operate on independently recognized native UI controls; other actions use the existing guarded desktop agent or create-only note capability; consequential actions stop for review.
+- Minimize or close the panel from its header. Cancel stops a local voice recording immediately; a running task cooperatively stops at its next safe checkpoint. A model request already in progress can take time to return. Completed file operations are retained and reported, not rolled back. The window shows progress and keeps the task busy until its final result.
 - Drag the panel by its header.
 
 The speech model is installed at `../models/vosk-model-small-en-us-0.15`. Set `VOSK_MODEL_PATH` to another extracted Vosk model directory if desired. The model is distributed by Alpha Cephei: https://alphacephei.com/vosk/models.
 
-## MVP architecture
+## Shared architecture
 
-React -> Electron preload (limited IPC methods) -> Electron main process -> Python overlay bridge -> local Vosk / local LM Studio.
+React or microphone -> Electron preload (limited IPC) -> Electron main -> Python overlay bridge -> typed task dispatcher -> local model or independently verified capability. The terminal uses the same dispatcher for these modes. Progress and cancellation use explicit JSON line messages over the isolated subprocess; the renderer never chooses a process command.
 
-The renderer has no Node access or arbitrary process execution. Query bridge checks loopback endpoint and loaded model identifiers; no cloud API is called. Chat storage is disabled at the local API. The overlay is answer-only, not agent execution.
+The renderer has no Node access or arbitrary process execution. Query bridge checks loopback endpoint and loaded model identifiers; no cloud API is called. Chat storage is disabled at the local API. Execution is opt-in via the proposed scope, rather than a mode selection. General desktop uses the guarded hybrid/Graph runner. Sensitive or consequential actions still stop before dispatch.
 
 ```powershell
 # Python bridge regression tests, from Bappu root

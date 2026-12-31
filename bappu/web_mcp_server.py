@@ -118,12 +118,12 @@ def open_web_page(url: str) -> dict:
     return {"status":"blocked","url":current,"reason":"Redirect limit reached."}
 
 
-def _search_google_sync(query: str) -> dict:
+def _search_google_sync(query: str, *, headless: bool = True) -> dict:
     """Search Google using a fresh isolated Chrome context; stop if human verification appears."""
     query=safe_query(query)
     url=public_https("https://www.google.com/search?q="+quote_plus(query))
     with sync_playwright() as pw:
-        browser=pw.chromium.launch(channel="chrome",headless=True)
+        browser=pw.chromium.launch(channel="chrome",headless=headless)
         context=browser.new_context(accept_downloads=False, viewport={"width":1280,"height":800})
         def route_guard(route):
             request=route.request

@@ -233,3 +233,167 @@ The new implementation is original Python built around the existing Bappu
 runner. Architectural inspiration: Microsoft UFO (UIA/visual targeting), Agent S
 (grounding/reflection), OpenAdapt (structured desktop observations) and OSWorld
 (independent task outcome evaluation). No upstream source files were copied.
+
+
+## Experimental LangGraph orchestration (feature branch only)
+
+Install the optional local package, then load both model IDs in LM Studio. The
+default pair is UI-Mate 9B for planning/recovery and Qwen3-VL-4B for visual
+grounding and verification. Override either ID explicitly. This option is
+restricted to local loopback, with no LangSmith tracing or screenshot output.
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install -r requirements-langgraph.txt
+.\.venv\Scripts\python.exe screen_agent.py --execute --langgraph --planner-model tencent_ui-mate-9b --executor-model qwen/qwen3-vl-4b --transport websocket "Open Accessibility settings"
+# Or use spoken input with clicky.py --execute --langgraph --voice and a local Vosk model.
+# Inspect or resume a stopped run with the existing commands (no mode switch):
+.\.venv\Scripts\python.exe screen_agent.py --task-status TASK_ID
+.\.venv\Scripts\python.exe screen_agent.py --resume TASK_ID
+```
+
+The state graph runs **observe → planner / visual grounder / verifier →
+validate → guarded dispatch or state transition → observe**. A separate
+recovery edge can request a new remaining plan only after repeated independent
+no-progress evidence, with at most two replan requests. It never replays an
+ambiguous or pending action. The graph and legacy driver share the same
+observation, action validation, durable dispatch receipts, independent
+verification and model transport code, rather than duplicating the safety loop.
+
+Graph state contains only routing/checkpoint metadata and receipt status.
+The existing SQLite journal is the authoritative durable state; resume
+reconstructs from that journal with a new observation, not from stale graph
+screenshots or an automatically replayed side-effect node. One serialized
+runtime owns the UI Automation COM context and desktop actions. An unexpected
+foreground change pauses before another screenshot/model request or dispatch.
+The only automatic window transition exception is an independently verified,
+explicitly authorized workspace file-open/return. Other cross-app transitions
+currently require restoring the original task window; they are not silently
+approved. A model completion claim remains insufficient for independent success.
+
+Offline graph tests use generated fixtures only:
+
+```powershell
+.\.venv\Scripts\python.exe -m unittest tests.test_langgraph_orchestration -v
+.\.venv\Scripts\python.exe -m unittest discover -s tests -v
+```
+
+This feature has not yet been validated on live desktop/GPU workloads. Compare
+it against the legacy hybrid driver using the **same** planner/grounder models,
+settings, task fixtures, and limits. A graph library alone does not establish
+better planning or faster execution. Only merge after independently verified
+task success, recovery, latency and safety metrics justify the change.
+
+Official graph API: https://docs.langchain.com/oss/python/langgraph/use-graph-api
+
+
+## Experimental guarded local note tools
+
+For supported local file tasks, screenshots and simulated clicks are not
+necessary. The separate opt-in note tool route uses a local Qwen model to
+produce a compact typed create-only plan, validates exact requested folder,
+file and content, writes through ordinary exclusive filesystem operations,
+checks the saved bytes independently, then opens that exact file in real
+Windows Notepad. A new selected matching tab and independently read editor
+text must agree with disk before success is reported. No screenshots, shell
+commands, overwrites, linked/reparse paths, or remote services are used.
+
+Create only an empty, explicitly authorized direct child of Windows TEMP
+as the workspace boundary. The model creates requested children itself.
+For example:
+
+```powershell
+$workspace = Join-Path $env:TEMP ("BappuNote_" + [guid]::NewGuid().ToString("N"))
+New-Item -ItemType Directory -Path $workspace | Out-Null
+.\.venv\Scripts\python.exe screen_agent.py --execute --local-tools --workspace-root $workspace --planner-model qwen/qwen3-vl-4b 'Create a folder named Notes and save a text file named Handover.txt with the title "Handover" and three tasks: Review, Fix, and Test. Reopen the file in Notepad and verify the tasks. Tell me where it was saved.'
+```
+
+The local capability has deliberately narrow semantics: named folder and
+ordinary .txt file, quoted title, explicit task list, create/save/reopen.
+Unsupported mixed requests or unsafe paths are rejected before writing.
+If the user is actively using the desktop, the file can be saved but Notepad
+verification pauses; the result is partial, not a success claim. Existing
+same-name tabs are never read. The model selects content and paths, while
+independent verification is derived from the authorized user request.
+
+This is a distinct capability path, not an improvement attributed to
+LangGraph or the earlier vision-only desktop benchmark. Use it for file
+operations that can be safely and deterministically executed; the visual
+runner remains available for tasks requiring general GUI interaction.
+
+
+## Experimental local read-only web research
+
+A separate research path lets the local text-capable model plan short search
+queries, select retrieved source IDs, extract public evidence, and compare
+verified offers. No normal browser profile, screenshots, checkout, sign-in,
+payments, or arbitrary model-generated URLs are involved.
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install -r requirements-mcp.txt
+.\.venv\Scripts\python.exe screen_agent.py --web-research --research-provider chrome-retailers --planner-model qwen/qwen3-vl-4b "Find smartphones in India with at least 16 GB of physical RAM and 256 GB of internal storage. Compare current retailer prices and availability. Do not place an order."
+```
+
+The narrow smartphone comparison route requires explicit India physical RAM
+and internal storage thresholds. It accepts only exact retrieved direct
+product links from known reputable retailers, independently checks quoted
+physical RAM, storage and price in the same offer, and excludes virtual RAM,
+conditional effective prices or unsupported claims. Missing discount,
+warranty, stock and delivery evidence is marked unknown. A best-value
+comparison requires three independently verified distinct model offers.
+
+Provider selection is explicit. For browser-only research use `--research-provider chrome`:
+local Chrome via Playwright, in a fresh non-persistent headless profile (add
+`--browser-visible` to watch), reads Google
+and independent first-party retailer search pages, then exact observed product links.
+No search API, purchase, sign-in, screenshot persistence, or verification bypass.
+A blocked site is not retried; unverified offer evidence never becomes a recommendation.
+Use `--research-provider chrome-retailers` to select only Amazon India and Flipkart
+first-party browse pages, without any Google search or Croma access.
+The default uses Tavily's documented free
+rate-limited keyless MCP; it respects a bounded Retry-After and stops if the
+limit persists. Alternatively select `--research-provider firecrawl` for
+Firecrawl's separately documented anonymous Search MCP; direct product pages
+are then read with the existing local public web MCP, which stops on blocks.
+Neither route signs up, pays, rotates identity, solves human verification,
+or silently switches provider. If a provider denies anonymous access, the
+application reports a blocked/partial result rather than inventing offers.
+
+Official docs:
+- https://docs.tavily.com/documentation/keyless
+- https://docs.firecrawl.dev/mcp-server/keyless
+- https://docs.firecrawl.dev/rate-limits
+
+The Chrome route has retrieved live retailer pages and verified individual
+offers, but a complete three-alternative recommendation remains unvalidated.
+Unit tests use offline evidence fixtures only.
+
+
+## General natural-language agent (React and terminal)
+
+The floating Electron overlay has one natural-language input. The local model
+chooses an appropriate capability automatically: chat, current screen question,
+visible Chrome browsing, create-only local workspace or guarded desktop agent.
+There is no task or provider selector. Start the overlay with
+`npm.cmd run desktop` from `second-cursor`. The terminal uses the same shared
+dispatcher:
+
+```powershell
+.\.venv\Scripts\python.exe screen_agent.py --agent "Find information about paracetamol and where it is sold"
+.\.venv\Scripts\python.exe screen_agent.py --agent "Explain binary search"
+```
+
+The general Chrome agent iteratively searches, opens observed links, reads
+pages, uses ordinary visible site-search fields, navigates safe browsing
+buttons, scrolls and checks source quotes. It opens an isolated Chrome window,
+not the user's signed-in profile. No search API is used. It resolves likely spelling errors separately from site planning, can search model-selected legitimate first-party sites through actual visible search fields, and rejects empty search shells. It stops at access
+challenges, never purchases, enters credentials or submits orders. Evidence is
+limited to observed pages, and unverified results are labeled.
+
+The general desktop route proposes approval for the requested scope before
+using exact registered Windows application launch and independently verified native UI Automation where applicable, otherwise the existing guarded hybrid/LangGraph runner and screen observation. It pauses at consequential or ambiguous actions instead of
+executing them. `--agent --approve` is the terminal equivalent of approving a
+routine scoped action. Supported create-only note requests use a disposable
+TEMP workspace; other requests may be attempted with the guarded desktop agent.
+Broad destructive, financial, credential or external communication actions
+are not silently performed. Progress and cooperative cancellation are shown in
+the overlay. Explicit specialist flags remain for benchmark comparison.
