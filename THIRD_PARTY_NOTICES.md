@@ -1,0 +1,3 @@
+# Third-party notices
+
+`bappu/ui_mate.py` is an independently implemented adapter informed by the Tencent UI-Mate reference agent protocol, with changes for Bappu's validation, local transport and Windows execution boundaries. The upstream reference is [Tencent/UI-Mate](https://github.com/Tencent/UI-Mate/tree/5eadd5fe95eb9d78bb221fefee25dc2deec58d9a), distributed under the Apache License, Version 2.0; a copy is included in `THIRD_PARTY_UI_MATE_LICENSE.txt`. No model weights are included. Other dependencies have their respective licenses. This notice does not assign a license to the Bappu project itself.

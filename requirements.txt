@@ -1,0 +1,7 @@
+mss
+pillow
+sounddevice
+vosk
+PyAutoGUI
+comtypes>=1.4,<2; sys_platform == "win32"
+jsonschema>=4,<5

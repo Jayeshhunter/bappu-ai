@@ -1,0 +1,159 @@
+# Bappu AI
+
+Bappu AI is a local Windows desktop assistant. **Clicky** accepts a typed instruction or transcribes one spoken instruction with Vosk. **Screen Agent** can answer questions about a screenshot, propose actions as JSON, or run a persistent desktop task with `--execute`. **Second Cursor** is a React demo that plays proposed actions in a browser.
+
+For a guided tour of the live task loop, start with [Reading the source](#reading-the-source).
+
+## Quick start
+
+Use Windows and Python 3.10 or newer. Run these commands from the project root.
+
+```powershell
+py -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe -m pip install -r requirements-websocket.txt
+.\.venv\Scripts\python.exe screen_agent.py --models
+```
+
+Start the LM Studio local server before listing models. The default endpoint is `http://localhost:1234/api/v1`. Load `qwen/qwen3-vl-4b` for screenshot analysis, or load both `mellum2.1-12b-a2.5b-thinking` and `ui-tars-1.5-7b` for the default live task profile. The WebSocket dependencies are optional. Live tasks prefer WebSocket when the SDK is available and the server is local, plain HTTP, and unauthenticated. Screenshot analysis defaults to HTTP.
+
+```powershell
+# Inspect a screenshot or ask about the current screen.
+.\.venv\Scripts\python.exe screen_agent.py --compact "read the dialog"
+.\.venv\Scripts\python.exe screen_agent.py "find the search bar"
+
+# Let the agent send pointer and keyboard input to the primary desktop.
+.\.venv\Scripts\python.exe clicky.py --execute "Open Accessibility settings, then enable Large Text. Leave Reset Settings untouched."
+.\.venv\Scripts\python.exe clicky.py --voice --execute --vosk-model "C:\path\to\vosk-model"
+
+# Use the task ID printed to stderr to inspect or resume a live task.
+.\.venv\Scripts\python.exe screen_agent.py --task-status <task-id>
+.\.venv\Scripts\python.exe screen_agent.py --resume <task-id>
+```
+
+For voice input, point `--vosk-model` or `VOSK_MODEL_PATH` to an extracted model that matches the spoken language. Vosk processes the audio locally and passes the transcript to Screen Agent. In screenshot-only mode, Clicky captures five frames in memory and sends the last one; no image file is written by default. Screen Agent also supports `--interactive`, `--max-side` to downscale model inputs, and `--annotate` to mark the returned coordinates. PyAutoGUI's corner fail-safe remains enabled during live execution.
+
+Use `--planner-model`, `--executor-model` (alias `--model`), `--planner-input`, `--max-tokens`, and `--transport` to override routing. An explicit executor without a configured planner selects a single model for new tasks. `--single-model` also applies on resume. New tasks honor `LM_STUDIO_MODEL` and `LM_STUDIO_PLANNER_MODEL`. Checkpoints save the selected models, input mode, transport, and token budgets. Explicit flags override the saved routing, and `--base-url` can point a resumed task at a moved endpoint. `LM_STUDIO_URL`, `LM_STUDIO_API_KEY`, and `LM_STUDIO_TRANSPORT` configure the connection.
+
+## Controlled VS Code to Chrome workflow
+
+This workflow writes a small JavaScript counter through the VS Code editor API, serves the verified file on loopback, and tests the counter in an isolated headless Chrome session. Install desktop VS Code (with `code` on PATH), Google Chrome, and the workflow's Python dependency.
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install -r requirements-workflow.txt
+.\.venv\Scripts\python.exe screen_agent.py --workflow vscode-browser --workflow-models --stop-after editor
+.\.venv\Scripts\python.exe screen_agent.py --task-status <id>
+.\.venv\Scripts\python.exe screen_agent.py --resume <id>
+```
+
+With `--workflow-models`, Mellum provides a text plan and UI-TARS proposes Chrome clicks from fresh screenshots. The fixed workflow owns the program and allowed controls. It checks proposed coordinates against the expected DOM element before dispatch and checks the score after each click. A rejected point can use the expected control's browser locator. Omit `--workflow-models` to run with fixed locators.
+
+The disposable project, VS Code profile and logs live under `tasks/workflows`. SQLite records the editor save, browser load, counter observations and verification. Resume skips an established editor save. Failed browser verification can run again in a fresh browser instance. Changed files are preserved and left unverified. An interrupted editor write without matching file evidence is not replayed.
+
+
+## Model-authored local web apps
+
+Use a named browser oracle and describe the app in plain language. The authoring model writes the actual HTML and JavaScript. The runner saves that source through the isolated VS Code profile and runs it in a fresh Chrome context, with inline script, a restrictive sandbox policy and loopback-only browser routing. Output is one static HTML file. The browser inputs and assertions come from the oracle, not the model.
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install -r requirements-workflow.txt
+.\.venv\Scripts\python.exe screen_agent.py --workflow author-web-app --app-case temperature "Build a Celsius-to-Fahrenheit converter. Label the numeric input Celsius, provide Convert and Reset buttons, and use a single output with the converted number followed by F. Use the standard formula for arbitrary integers and decimals. Reset clears both input and output."
+.\.venv\Scripts\python.exe screen_agent.py --workflow author-web-app --app-case filter --planner-model qwen/qwen3-vl-4b --max-tokens 2048 "Build a fruit filter. The text input must have id searchInput and its visible label must use for=searchInput. Use a button labeled Clear. Show an unordered list immediately, in this order: Apple, Apricot, Banana, Blueberry. When the Search input changes, show the items containing the query, ignoring case. Clear empties Search and restores all four items in order."
+```
+
+The verifier's inputs and expected results are kept separate from the first authoring prompt. A rejected source or browser assertion can trigger one repair from the failure message. Each attempted app gets its own folder. Use `--task-status <id>` to inspect the saved source, browser checks and failure details. `--resume <id>` checks the persisted artifact and avoids repeating an ambiguous editor write. This feature supports the two named oracles and the local WebSocket transport.
+
+
+## Architecture
+
+```mermaid
+flowchart LR
+    User[Typed instruction or Vosk transcript] --> CLI[Screen Agent CLI]
+    CLI --> Read[Read-only screenshot analysis]
+    CLI --> Runner[Persistent task runner]
+    Read --> Models[LM Studio]
+    Read --> JSON[JSON for Second Cursor]
+    Runner --> Planner[Mellum plans and replans from text]
+    Runner --> Executor[UI-TARS proposes actions and checks frames]
+    Planner --> Models
+    Executor --> Models
+    Runner --> Journal[(SQLite checkpoints and events)]
+    Runner --> Verify[Windows UI Automation checks]
+    Verify --> Input[PyAutoGUI dispatch]
+    Input --> Runner
+```
+
+1. The CLI chooses screenshot analysis or live execution. Read-only requests accept a capture or an image file and return an answer with suggested actions.
+2. Live tasks keep the original goal, active step, recent verified progress, and pending receipts in each request. Mellum handles planning and replanning with a 4,096-token budget. UI-TARS sees screenshots during action and verification turns and has a 2,048-token budget. The runner assigns plan revision IDs and replaces only unfinished steps on a replan.
+3. Before dispatch, the runner checks that the observation is current. It records each action's receipt around dispatch and uses a fresh observation to reconcile the effect. On resume it checks ambiguous in-flight input before any further action.
+4. For supported goals, Windows UI Automation checks the actual control state in the initial foreground window. Opening a panel requires a visible matching container. Enabling or disabling requires an exact control with a binary Toggle state. Protecting a control requires a unique match and dispatch history. Before a click, the runner checks the target's bounds and the control under the proposed point. When safe, it can recover an invalid proposal with one click at an independently confirmed control center.
+5. Unsupported goal grammar, an unavailable or ambiguous provider, or a change in window scope can leave the task unverified. Screenshot-only evidence cannot certify live completion. Exit codes are `0` for verified completion, `2` for paused or unverified, `1` for errors, and `130` for interruption.
+
+| Location | Responsibility |
+| --- | --- |
+| `screen_agent.py`, `clicky.py` | Command-line entry points, including the existing VS Code launch target |
+| `bappu/cli.py`, `bappu/clicky.py`, `bappu/config.py` | Command handling, voice input, model defaults, and workspace paths |
+| `bappu/agent.py`, `bappu/lmstudio_http.py`, `bappu/lmstudio_socket.py` | Model routing, request assembly, and HTTP/WebSocket transport |
+| `bappu/prompts.py`, `bappu/desktop_protocol.py`, `bappu/responses.py`, `bappu/types.py` | Phase instructions, WebSocket response schemas, parsing, and shared data types |
+| `bappu/imaging.py`, `bappu/coordinates.py`, `bappu/actions.py` | Screenshot capture and annotation, coordinate conversion, and input dispatch |
+| `bappu/task_runner.py`, `bappu/guarded_task.py` | Task loop, SQLite checkpoints, input reconciliation, and guarded dispatch |
+| `bappu/control_verifier.py`, `bappu/windows_controls.py` | Goal predicates, control identity and hit testing, and Windows UI Automation access |
+| `tests/` | Self-contained simulated desktop and automated regressions |
+| `second-cursor/` | Browser demo of screenshot action JSON |
+
+Live tasks allow up to 11 model calls per run, 10 actions per batch, and 50 attempted actions per task. A model can request up to three frames spaced 0.6 seconds apart. Journal data lives in `tasks/desktop.sqlite3`. Captured and submitted images remain in memory by default. SQLite records frame IDs, hashes, geometry, and task evidence rather than image bytes or file paths. Local task journals can still contain sensitive goals, actions and model text; keep them private.
+
+### Reading the source
+
+Follow a typed instruction such as "Open Accessibility settings, then enable Large Text." through these functions in order.
+
+| Step | Open this file | What to follow |
+| --- | --- | --- |
+| 1. Choose a mode | [Clicky](bappu/clicky.py) -> [CLI](bappu/cli.py) | `run_instruction` forwards a typed or transcribed goal. In `main`, follow `--execute` to `_run_live_task`. That function connects capture, model analysis, Windows control inspection, and input dispatch. Screen Q&A takes the shorter `_run_once` path. |
+| 2. Start a round | [Task runner](bappu/task_runner.py) | Start at `run_task` for locking and checkpoint creation or resume. Then read `_run` from the top. It chooses a phase, captures frames, asks for a proposal, and records the observation before evaluating it. |
+| 3. Understand a point | [Model adapter](bappu/agent.py) -> [reply parser](bappu/responses.py) -> [coordinate conversion](bappu/coordinates.py) | `ScreenAgent.analyze` selects the model and prepares its input. For a click, follow `actions[].coordinates` through `parse_response`: submitted-image units become capture pixels, then the monitor origin gives desktop pixels. |
+| 4. Decide whether to act | [Goal checks](bappu/control_verifier.py) -> [guarded turn](bappu/guarded_task.py) | For this example, `parse_goal` recognizes a visible panel and a toggle. `controlled_turn` reads their state and checks a proposed click against the live control. Free-form goals take the screenshot path in `_run`; follow `_dispatch_model_batch` for freshness and click checks. |
+| 5. Follow the effect | [Input](bappu/actions.py) -> [task journal](bappu/task_runner.py) | `execute_actions` surrounds each input with receipts. An `observation` records what the model proposed, `action_dispatched` records an input call, and `goal_verified` records independent control evidence. On resume, the runner uses the pending receipts to decide what still needs checking. |
+
+For the separate editor/browser workflows, follow `_run_vscode_workflow` or `_run_authoring_workflow` in the [CLI](bappu/cli.py) into [the fixed counter workflow](bappu/vscode_workflow.py) or [model-authored pages](bappu/web_authoring.py). To inspect the desktop loop without operating Windows, read the [simulated desktop](tests/desktop_fixture.py) alongside the [control-verification tests](tests/test_control_verifier.py).
+
+### Action format
+
+| Action | Required arguments |
+| --- | --- |
+| `click`, `double_click`, `right_click`, `move` | `coordinates` for the visible target |
+| `drag` | `coordinates` and `end_coordinates` for a left-button drag |
+| `type` | `text` for the focused control |
+| `press` | One key in `keys`, such as `["enter"]` |
+| `hotkey` | Two to four distinct key names in `keys`, modifiers first |
+| `scroll` | `coordinates`, `direction` (up/down/left/right), and integer `amount` from 1 to 10 |
+
+Model action points are integer `{"x": x, "y": y}` pairs on the newest frame. Live UI-TARS 1.5 uses pixels in the submitted image by default. Other requests default to normalized 0–1000 model coordinates. Use `--coord-mode` to override this. The response converts points to capture-local and desktop pixels, accounting for resized frames and monitor offsets. The executor validates the full batch before dispatch.
+
+To preview actions in the browser, run `npm.cmd ci` and `npm.cmd run dev` in `second-cursor/`, open the displayed URL, and paste the screenshot response JSON or an action array into **Action JSON**.
+
+## Screenshot privacy and optional diagnostics
+
+Screen capture, resize, native UI-Mate history and the overlay screenshot option use image bytes in memory. Image files are not saved by default. The model request still contains the image when screenshot analysis is requested. Bappu does not control LM Studio's own logging, history, buffering or other configured server retention. The native HTTP and compatible structured requests ask the server not to store responses. Task journals contain frame identifiers, hashes, geometry plus task/model text and action receipts, not raw screenshot files or screenshot paths. Keep journals private.
+
+Explicitly opt in with `--debug-save-screenshots` only when you need local model-input images for debugging. `--annotate <output.png>` is also an explicit request to save an annotated copy. These optional files can contain private desktop contents; keep them local and remove them yourself when no longer needed. Historical local diagnostics are not deleted by an update. Local benchmarks and raw evidence are not included in the public repository.
+
+## Tests
+
+Run the self-contained offline unit suite (no LM Studio inference or real desktop mouse/keyboard input required):
+
+```powershell
+.\.venv\Scripts\python.exe -m unittest discover -s tests -v
+```
+
+## Experimental routes
+
+The native UI-Mate adapter and strict shared communication contract are selectable; existing defaults are unchanged. Start with a read-only screenshot proposal before testing live control.
+
+```powershell
+.\.venv\Scripts\python.exe screen_agent.py --native-ui-mate "Inspect the visible controls"
+.\.venv\Scripts\python.exe screen_agent.py --native-ui-mate --native-fallback --execute "Open Preferences"
+.\.venv\Scripts\python.exe screen_agent.py --strict-contract --execute --planner-model tencent_ui-mate-9b --executor-model qwen/qwen3-vl-4b --planner-input vision --transport websocket --max-tokens 4096 "Open Preferences"
+```
+
+Native live mode requires explicit approval per action batch, a fresh screenshot and independent UI Automation click checks. Fallback is offered only before any native dispatch, not after an uncertain effect. Strict live shared mode limits proposals to one action before a fresh observation. Both experimental routes can pause rather than make unsafe or unverified claims. Arbitrary long-horizon tasks are not guaranteed to complete.
