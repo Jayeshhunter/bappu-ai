@@ -385,13 +385,12 @@ dispatcher:
 The general Chrome agent iteratively searches, opens observed links, reads
 pages, uses ordinary visible site-search fields, navigates safe browsing
 buttons, scrolls and checks source quotes. It opens an isolated Chrome window,
-not the user's signed-in profile. No search API is used. It stops at access
+not the user's signed-in profile. No search API is used. It resolves likely spelling errors separately from site planning, can search model-selected legitimate first-party sites through actual visible search fields, and rejects empty search shells. It stops at access
 challenges, never purchases, enters credentials or submits orders. Evidence is
 limited to observed pages, and unverified results are labeled.
 
 The general desktop route proposes approval for the requested scope before
-using the existing guarded hybrid/LangGraph runner and actual UI Automation/
-screen observation. It pauses at consequential or ambiguous actions instead of
+using exact registered Windows application launch and independently verified native UI Automation where applicable, otherwise the existing guarded hybrid/LangGraph runner and screen observation. It pauses at consequential or ambiguous actions instead of
 executing them. `--agent --approve` is the terminal equivalent of approving a
 routine scoped action. Supported create-only note requests use a disposable
 TEMP workspace; other requests may be attempted with the guarded desktop agent.

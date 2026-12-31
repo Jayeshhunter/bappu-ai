@@ -88,6 +88,15 @@ def observe(provider):
         return Snapshot(issue=f"UI Automation unavailable: {str(exc)[:120]}")
 
 
+def _visible_aliases(snapshot,name,kind):
+    """Bounded semantic names commonly exposed by real accessibility APIs."""
+    n=_name(name)
+    suffixes=("", " panel", " pane", " flyout", " window", " section")
+    if kind=="panel":names={n+x for x in suffixes};roles=PANEL_ROLES
+    elif kind=="open":names={v+n+x for v in ("","open ","show ") for x in suffixes};roles=CLICK_ROLES
+    else:names={v+n+x for v in ("close ","hide ","dismiss ") for x in suffixes};roles=CLICK_ROLES
+    return [c for c in snapshot.controls if _name(c.name) in names and c.role in roles]
+
 def assess(requirement, snapshot, guarded=True):
     """Evaluate one fixed predicate using control roles, pattern state or guarded input history."""
     name, kind = requirement["name"], requirement["kind"]
@@ -97,11 +106,15 @@ def assess(requirement, snapshot, guarded=True):
     }
     if snapshot.issue or snapshot.scope is None:
         return result | {"detail": snapshot.issue or "No active control scope."}
-    candidates = snapshot.named(name, PANEL_ROLES if kind == "visible" else CLICK_ROLES)
+    candidates = _visible_aliases(snapshot,name,"panel") if kind=="visible" else snapshot.named(name,CLICK_ROLES)
     if len(candidates) > 1:
         return result | {"status": "ambiguous", "detail": "Multiple visible controls match the exact name."}
     if not candidates:
-        opener = snapshot.named(name, CLICK_ROLES) if kind == "visible" else []
+        dismiss = _visible_aliases(snapshot,name,"dismiss") if kind=="visible" else []
+        if len(dismiss)==1 and dismiss[0].invoke and dismiss[0].enabled:
+            return result | {"status":"verified","observed":True,"control_id":dismiss[0].id,"detail":"Observed a unique visible dismissal control for this active panel."}
+        if len(dismiss)>1:return result | {"status":"ambiguous","detail":"Multiple dismissal controls match the panel."}
+        opener = _visible_aliases(snapshot,name,"open") if kind=="visible" else []
         if len(opener) > 1:
             return result | {"status": "ambiguous", "detail": "Multiple controls could open this target."}
         if len(opener) == 1 and opener[0].invoke:
@@ -126,7 +139,7 @@ def assess(requirement, snapshot, guarded=True):
 
 
 def clickable_for(requirement, snapshot):
-    matches = snapshot.named(requirement["name"], CLICK_ROLES)
+    matches = _visible_aliases(snapshot,requirement["name"],"open") if requirement["kind"]=="visible" else snapshot.named(requirement["name"],CLICK_ROLES)
     if len(matches) != 1:
         return None
     control = matches[0]

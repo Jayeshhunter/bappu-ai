@@ -21,7 +21,7 @@ For an existing build, `npm.cmd run desktop:launch` opens the floating window di
 - The answer appears below the input. The model name and elapsed time appear alongside the answer.
 - Ask naturally. Bappu selects chat, screen reading, visible Chrome tools, safe file tools or guarded desktop actions automatically. No task/provider selection.
 - Chrome browsing uses the installed browser in an isolated session; public web searches and source reading are not limited to smartphones. It may navigate observed links, search a website, scroll or click safe browsing controls. It stops on verification, login, checkout or unsafe actions.
-- If the request requires executing local actions, Bappu shows the proposed scope for approval. Approved routine actions use the existing guarded desktop agent or create-only note capability; consequential actions stop for review.
+- If the request requires executing local actions, Bappu shows the proposed scope for approval. Approved routine actions may open an exactly registered app and operate on independently recognized native UI controls; other actions use the existing guarded desktop agent or create-only note capability; consequential actions stop for review.
 - Minimize or close the panel from its header. Cancel stops a local voice recording immediately; a running task cooperatively stops at its next safe checkpoint. A model request already in progress can take time to return. Completed file operations are retained and reported, not rolled back. The window shows progress and keeps the task busy until its final result.
 - Drag the panel by its header.
 

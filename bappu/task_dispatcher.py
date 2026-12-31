@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Callable,Literal
 from urllib.parse import urlsplit
 import time
+import os
 
 from .lmstudio_http import _http_json,_extract_response_text,normalize_base_url
 
@@ -102,7 +103,7 @@ def dispatch_task(request:TaskRequest,events:TaskEvents|None=None):
             return result
         if request.mode=="browser":
             from .browser_agent import run_browser
-            result=run_browser(request.goal,base_url=request.base_url,model_name=request.model,timeout=min(request.timeout,45),events=events,headless=not request.browser_visible)
+            result=run_browser(request.goal,base_url=request.base_url,model_name=request.model,timeout=min(request.timeout,45),events=events,headless=not request.browser_visible,first_party_only=os.environ.get("BAPPU_PUBLIC_SEARCH_UNAVAILABLE")=="1")
         elif request.mode=="desktop":
             if not request.authorized:raise ValueError("Desktop task requires explicit approval.")
             from .desktop_service import execute_desktop

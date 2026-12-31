@@ -1,6 +1,6 @@
 import unittest
 from unittest.mock import Mock,patch
-from bappu.browser_agent import allowed_navigation,verified_answer,run_browser,route_goal,homepage_url,recovery_candidates
+from bappu.browser_agent import allowed_navigation,verified_answer,run_browser,route_goal,homepage_url,recovery_candidates,availability_receipts
 from bappu.task_dispatcher import TaskRequest,TaskEvents,dispatch_task
 from bappu.web_research import ResearchError
 BASE="http://localhost:1234/api/v1"
@@ -109,6 +109,71 @@ class AutoAgentTests(unittest.TestCase):
         with patch("bappu.browser_agent.route_goal",return_value="browser"),patch("bappu.browser_agent.run_browser",return_value={"status":"completed"}) as run:
             r=dispatch_task(TaskRequest("auto","find a medicine",BASE,"qwen"))
             self.assertEqual(r["route"],"browser");self.assertFalse(run.call_args.kwargs["headless"])
+    def test_registered_app_open_preserves_remaining_goal(self):
+        from bappu.desktop_service import explicit_launch
+        apps=[{"Name":"Calculator","AppID":"vendor.calc!App"},{"Name":"Other","AppID":"evil command.exe"}]
+        self.assertEqual(explicit_launch("Open Calculator and show History",apps),{"name":"Calculator","app_id":"vendor.calc!App","remaining":"show History"})
+        self.assertIsNone(explicit_launch("Open Other",apps))
+        self.assertIsNone(explicit_launch("Open Calculator and pay invoices",apps+[apps[0]]))
+
+    def test_listing_receipts_never_equate_search_or_cart_with_local_stock(self):
+        pages={
+            "P1":{"operation":"site_search","query":"item","url":"https://example.com/search?q=item","title":"Search","text":"Showing results for item\nItem Deluxe\nPack\n$12\nOut of Stock\nOther item\n$10"},
+            "P2":{"operation":"site_search","query":"item","url":"https://example.net/search?q=item","title":"Search","text":"Item Plus\n$13\nAdd To Cart"}}
+        r=availability_receipts(pages,"item")
+        self.assertEqual(r["status"],"partial")
+        self.assertEqual([x["stock"] for x in r["listing_receipts"]],["out of stock","unknown"])
+        self.assertIn("not verified",r["answer"])
+        self.assertEqual([s["url"] for s in r["sources"]],[pages["P1"]["url"],pages["P2"]["url"]])
+
+    def test_prefetch_model_selected_public_source_search(self):
+        model=Mock();model.calls=[]
+        model.predict.side_effect=[
+            {"search_terms":"item","homepage":"","source_ids":["netmeds","pharmeasy"]},
+            {"action":"answer","argument":"","claims":[{"source_id":"P4","claim":"Public listing","quote":"Listed item; stock unknown."}]}
+        ]
+        browser=Mock();browser.blocked=set();browser.__enter__=Mock(return_value=browser);browser.__exit__=Mock(return_value=False)
+        browser.navigate.side_effect=[
+            {"status":"ok","url":"https://www.netmeds.com/","title":"A","text":"Search","links":[],"search_box":True},
+            {"status":"ok","url":"https://pharmeasy.in/","title":"B","text":"Search","links":[],"search_box":True}]
+        browser.site_search.side_effect=[
+            {"status":"ok","url":"https://www.netmeds.com/search","title":"A result","text":"Not listed.","links":[]},
+            {"status":"ok","url":"https://pharmeasy.in/search","title":"B result","text":"Listed item; stock unknown.","links":[]}]
+        with patch("bappu.browser_agent.homepage_url",side_effect=lambda u:u):
+            result=run_browser("find item",base_url=BASE,model_name="qwen",model=model,browser_factory=lambda **_:browser,first_party_only=True)
+        self.assertEqual(result["status"],"completed")
+        self.assertEqual(browser.site_search.call_count,2)
+        self.assertTrue(all(c.args==("item",) for c in browser.site_search.call_args_list))
+        browser.search.assert_not_called();browser.search_alt.assert_not_called()
+
+    def test_dpi_initialized_before_native_control_snapshot(self):
+        from bappu.desktop_service import execute_exact_controls
+        from bappu.control_verifier import Control,Snapshot
+        from types import SimpleNamespace
+        opener=Control("open","Open history flyout","Button",(0,0,20,20),invoke=True)
+        panel=Control("pane","History","Pane",(0,0,50,50))
+        before=Snapshot("app",(opener,));after=Snapshot("app",(panel,))
+        order=[];provider=Mock()
+        provider.snapshot.side_effect=lambda: (order.append("snapshot") or (after if provider.perform.called else before))
+        provider.hit.return_value="open"
+        with patch("bappu.desktop_service.capture_screen",side_effect=lambda *_:(order.append("capture") or (b"",SimpleNamespace(offset_x=0,offset_y=0)))),patch("bappu.desktop_service._idle_ms",return_value=(999,1)):
+            r=execute_exact_controls("show History",TaskEvents(),provider=provider)
+        self.assertEqual(order[0],"capture")
+        self.assertEqual(r["status"],"completed")
+        provider.perform.assert_called_once()
+
+    def test_empty_search_shell_is_not_an_observed_source(self):
+        from bappu.browser_agent import PublicChrome
+        browser=PublicChrome(headless=True)
+        browser.page=Mock()
+        browser.page.url="https://www.bing.com/search?q=example"
+        browser.page.title.return_value="example - Search"
+        browser.page.locator.return_value.inner_text.return_value="Skip to content Privacy Terms"
+        browser.page.locator.return_value.evaluate_all.return_value=[]
+        with patch("bappu.browser_agent.allowed_navigation",side_effect=lambda u:u):
+            r=browser._snapshot(200)
+        self.assertEqual(r["status"],"blocked");self.assertIn("www.bing.com",browser.blocked)
+
     def test_reject_consequential_desktop_action(self):
         from bappu.desktop_service import check_proposal
         action=Mock(action="click",target="Place order",text=None,keys=[])
