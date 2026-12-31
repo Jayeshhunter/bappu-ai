@@ -180,8 +180,21 @@ class ScreenAgent:
                 # wording did not transfer to Qwen4B grounding; strict-v2.1 restores that context.
                 system_prompt=legacy_system+"\nAdditionally return top-level outcome matching the chosen schema branch: "+", ".join(outcomes)+". If blocked return task_state.blocked (brief reason), actions=[]."
                 user_text=legacy_user+"\nImmutable user guards: "+json.dumps(constraints(instruction),ensure_ascii=False)
+                if routing.get("hybrid"):
+                    user_text=json.dumps({"goal":instruction,"immutable_guards":constraints(instruction),
+                        "observation":{"frames":len(model_input_frames),"coordinate_units":coord_mode,
+                                       "submitted_size":[send_width,send_height],"max_xy":[max_x,max_y]},
+                        "state":model_context},ensure_ascii=False)
                 if routing.get("live_single_action"):
                     system_prompt+=" In live mode propose at most ONE action before the next fresh observation."
+            if task_context.get("artifact_progress"):
+                system_prompt += (" The artifact_progress fields are independent local filesystem/directory evidence. "
+                                  "Preserve the complete original goal but plan only the remaining milestones. "
+                                  "Do not remake already established artifacts. Use next_required and the actual active directory. "
+                                  "Readiness, selection, or an empty file is not proof that the requested content is saved. "
+                                  "A plan check must describe the achieved state, e.g. exact file opened, required content saved, or file reopened and verified.")
+            if task_context.get("target_registry"):
+                system_prompt += " For a listed UI target prefer one click with found=true and its exact element_id, without coordinates or target. IDs expire each observation."
             if len(user_text)>16000:raise ModelResponseError('Context exceeds strict character budget; no keys or guards silently dropped','')
         max_tokens = routing.get("max_tokens", self.max_tokens)
         if phase in PLANNING_PHASES:

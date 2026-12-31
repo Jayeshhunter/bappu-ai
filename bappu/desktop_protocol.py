@@ -70,7 +70,7 @@ _BOOLEAN = {"type": "boolean"}
 _EMPTY_ACTIONS = _array({}, 0, 0)
 
 
-def _actions(max_x, max_y, max_steps=MAX_ACTION_STEPS):
+def _actions(max_x, max_y, max_steps=MAX_ACTION_STEPS, element_ids=()):
     point = _object({"x": _integer(0, max_x), "y": _integer(0, max_y)})
     variants = []
     for action in EXECUTABLE_ACTIONS:
@@ -95,6 +95,9 @@ def _actions(max_x, max_y, max_steps=MAX_ACTION_STEPS):
             fields["keys"] = _array(_TEXT, 1, 1) if action == "press" else _array(_TEXT, 2, MAX_HOTKEY_KEYS)
             required.append("keys")
         variants.append(_object(fields, required))
+    if element_ids:
+        variants.append(_object({"action": {"const": "click"}, "found": {"const": True},
+                                 "element_id": {"enum": list(element_ids)}}))
     return _array({"anyOf": variants}, 1, max_steps)
 
 
@@ -125,7 +128,8 @@ def task_response_schema(context, max_x, max_y, frame_count, strict=False):
             **evidence, "retry_safe": _BOOLEAN,
         }, ("id", "result", "frame", "evidence"))}
         if phase == "act":
-            options.append(response({"action_step_id": step_id}, actions=_actions(max_x, max_y, 1 if strict and context.get("model_routing",{}).get("live_single_action") else MAX_ACTION_STEPS)))
+            options.append(response({"action_step_id": step_id}, actions=_actions(max_x, max_y, 1 if strict and context.get("model_routing",{}).get("live_single_action") else MAX_ACTION_STEPS,
+                                      [t["id"] for t in context.get("target_registry", [])])))
         options.append(response(step))
         if len(context["upcoming"]) == 1:
             final = {"step": _object({

@@ -133,6 +133,8 @@ def build_parser() -> argparse.ArgumentParser:
     planners.add_argument("--planner-model", help="LM Studio model for planning and replanning only.")
     planners.add_argument("--single-model", action="store_true", help="Use one model for every phase.")
     parser.add_argument("--debug-save-screenshots", action="store_true", help="Explicitly persist exact model-input screenshots locally for debugging (default off).")
+    parser.add_argument("--native-patterns", action="store_true", help="Experimental guarded UIA Invoke/Toggle with --hybrid.")
+    parser.add_argument("--hybrid", action="store_true", help="Opt in to observation-local UI targets and independent progress checks.")
     parser.add_argument("--strict-contract", action="store_true", help="Opt in to strict-v2 local validation and structured model communication.")
     parser.add_argument("--native-ui-mate", action="store_true", help="Experimental UI-Mate native reactive mode (explicit approval before each live batch).")
     parser.add_argument("--native-fallback", action="store_true", help="Allow an explicit hybrid fallback only if native rejects before any action dispatch.")
@@ -347,6 +349,8 @@ def main(argv: list[str] | None = None, *, captured_frame=None) -> int:
         saved_task = task_status(args.resume) if args.resume else {}
         if saved_task.get("native_mode"):
             parser.error("Native tasks cannot be resumed; inspect the screen and start a new task.")
+        if (args.hybrid or args.native_patterns) and (args.native_ui_mate or args.workflow or saved_task.get("workflow")):
+            parser.error("Hybrid mode is only available for ordinary persistent desktop tasks.")
         if args.native_fallback and not args.native_ui_mate:
             parser.error("--native-fallback requires --native-ui-mate")
         if args.native_ui_mate:
@@ -366,7 +370,16 @@ def main(argv: list[str] | None = None, *, captured_frame=None) -> int:
             _desktop_routing(args, saved_task.get("model_routing"))
             if args.execute and not args.models else {}
         )
-        if args.execute and (args.strict_contract or saved_task.get("model_routing",{}).get("strict_contract")):
+        hybrid = args.hybrid or saved_task.get("model_routing", {}).get("hybrid", False)
+        if args.hybrid and (not args.execute or args.models):
+            parser.error("--hybrid requires live --execute mode")
+        if hybrid:
+            args.task_routing["hybrid"] = True
+        if args.native_patterns and not hybrid:
+            parser.error("--native-patterns requires --hybrid")
+        if args.native_patterns or saved_task.get("model_routing", {}).get("native_patterns"):
+            args.task_routing["native_patterns"] = True
+        if args.execute and (hybrid or args.strict_contract or saved_task.get("model_routing",{}).get("strict_contract")):
             args.task_routing["strict_contract"]=True
             args.task_routing["live_single_action"]=True
         routing = args.task_routing

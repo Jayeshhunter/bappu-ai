@@ -157,3 +157,79 @@ The native UI-Mate adapter and strict shared communication contract are selectab
 ```
 
 Native live mode requires explicit approval per action batch, a fresh screenshot and independent UI Automation click checks. Fallback is offered only before any native dispatch, not after an uncertain effect. Strict live shared mode limits proposals to one action before a fresh observation. Both experimental routes can pause rather than make unsafe or unverified claims. Arbitrary long-horizon tasks are not guaranteed to complete.
+
+## Experimental hybrid desktop execution (benchmark before rollout)
+
+The existing routing and execution defaults are unchanged. Run the same local
+Qwen3-VL-4B model in both arms, with LM Studio at its default loopback endpoint:
+
+```powershell
+# Baseline (strict, one action per round)
+.\.venv\Scripts\python.exe screen_agent.py --execute --strict-contract --single-model --executor-model qwen/qwen3-vl-4b "Open Accessibility settings"
+
+# Hybrid
+.\.venv\Scripts\python.exe screen_agent.py --execute --hybrid --single-model --executor-model qwen/qwen3-vl-4b "Open Accessibility settings"
+
+# Optional separate experiment: guarded native UIA Invoke/Toggle
+.\.venv\Scripts\python.exe screen_agent.py --execute --hybrid --native-patterns --single-model --executor-model qwen/qwen3-vl-4b "Open Accessibility settings"
+```
+
+Use controls that actually exist in the test window. Hybrid mode adds:
+
+- Up to 24 observation-local UIA targets with opaque IDs. The model can select an
+  ID instead of estimating coordinates. Ambiguous, disabled and off-monitor
+  targets are omitted. Exact label and live hit validation remain in place.
+- A single click can survive unrelated repaint only when UIA scope, identity,
+  state, bounds, pixels inside its target rectangle and live hit are unchanged.
+  Other input retains exact-frame freshness and stable UIA focus. An explicitly
+  authorized workspace-file editor may tolerate at most 128 altered pixels only
+  when independent document identity, content, selection and foreground scope
+  all remain unchanged. Unsupported or ambiguous states still pause.
+- Exact independent goal predicates for `Set field "Name" to "Ada"` and
+  `Create file "C:\\path\\out.txt" containing "hello"`. The latter checks exact UTF-8
+  bytes in a local regular file; neither predicate writes anything. Passwords,
+  unreadable values, ambiguous names and unsupported phrasing are not verified.
+  Existing guarded toggle/visible/protected checks remain in place. A matching
+  final state proves that state, not that a new side effect necessarily occurred.
+- An explicit trusted local workspace route adds exact folder/file milestones,
+  real disk checks, and a scoped editor text and reopen verification. This
+  experimental route requires programmatic workspace authorization; it does not
+  automatically authorize arbitrary files or claim that a partial result is done.
+- A cancellable deadline for local LM Studio WebSocket predictions prevents
+  stalled requests from blocking indefinitely, without silently retrying them.
+- Compact context, bounded semantic observation retries, and no model-authorized
+  repeat of a dispatched batch with uncertain outcome. Unsupported goals remain
+  unverified rather than equating a model claim with success.
+- Native patterns are separately opt-in, limited to exact guarded invokers and
+  readable binary toggles. A failed or ambiguous native dispatch is never followed
+  automatically by a mouse click. The actual Windows COM path needs live testing.
+
+No new external model provider, paid service dependency, screenshot persistence
+or benchmark output directory. The existing local journal contains action and
+goal text; do not use sensitive production files or accounts for testing.
+
+```powershell
+.\.venv\Scripts\python.exe -m unittest discover -s tests -v
+.\.venv\Scripts\python.exe -m unittest tests.test_hybrid_execution -v
+```
+
+The paired simulated repaint test uses identical task and policy: the baseline
+pauses on a stale frame; the hybrid arm completes with one intended click.
+Native tests simulate both success and ambiguous failure. These are regression
+tests, not estimates of real model accuracy or Windows UIA reliability.
+
+Next, test both arms on identically reset Windows fixtures using the same local
+model, transport, image resolution, token budget, and action/round limits. Record
+independent task success, unsafe or duplicate actions, false completion, latency,
+model calls, tokens and intervention. Run at least three repeats on each of
+20 varied tasks (settings, Notepad, File Explorer, browser, multi-step tasks),
+including distractor controls, overlay, scope changes, delayed effects and interruption.
+Keep only aggregate metrics; no screenshots or raw benchmark dumps in Git.
+Require no safety regressions and improved independent success before enabling
+hybrid by default. Test native patterns as a third arm. Consider LangGraph only
+after measuring remaining orchestration failures.
+
+The new implementation is original Python built around the existing Bappu
+runner. Architectural inspiration: Microsoft UFO (UIA/visual targeting), Agent S
+(grounding/reflection), OpenAdapt (structured desktop observations) and OSWorld
+(independent task outcome evaluation). No upstream source files were copied.

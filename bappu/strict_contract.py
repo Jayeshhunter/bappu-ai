@@ -46,6 +46,9 @@ def validate(content,schema,goal,context):
             if re.match(r"^(?:avoid|do not|don't|never|refrain from|ensure (?:you )?(?:do not|don't)|leave\s+.+\s+untouched)\b",objective,re.I):
                 raise ModelResponseError('Guard-only objective must be in constraints, not executable plan steps: '+objective,final)
             check=step['check'].strip()
+            # Readiness is a prerequisite, not evidence of a created artifact or saved file.
+            if re.search(r'\b(?:create|save|write|open|rename)\b',objective,re.I) and re.search(r'\b(?:ready\s+for|ready\s+to|empty\s+and\s+ready|available\s+to|can\s+be\s+(?:created|saved|opened))\b',check,re.I) and not re.search(r'\b(?:exists|created|saved|opened|contains|present)\b',check,re.I):
+                raise ModelResponseError('Readiness is not achieved outcome: '+check,final)
             imperative=re.match(r'^(?:click|tap|press|type|enter)\s+',check,re.I)
             # A check may mention the action if it also specifies a verifiable result.
             # The observed file-search check "Click search text field and verify it's focused"
@@ -67,5 +70,5 @@ def validate(content,schema,goal,context):
 def compact_context(context):
     if not context:return {}
     # Retain decision-critical evidence; omit model names, task IDs and redundant routing metadata.
-    keys=('phase','current_step','upcoming','plan_constraints','recent_verified','pending_batch','last_observation','replan_request','screenshot_check','control_evidence','repair_error')
+    keys=('phase','current_step','upcoming','plan_constraints','recent_verified','pending_batch','last_observation','replan_request','screenshot_check','control_evidence','target_registry','progress_feedback','independent_verification','application_hints','artifact_progress','repair_error')
     return {k:context[k] for k in keys if k in context and context[k] is not None}

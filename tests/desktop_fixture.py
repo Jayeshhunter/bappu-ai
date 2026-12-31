@@ -51,7 +51,10 @@ class Desktop:
             self.change_frame = False
         image = Image.new("RGB", (505, 265), "white")
         draw = ImageDraw.Draw(image)
-        font = ImageFont.truetype("arial.ttf", 16)
+        try:
+            font = ImageFont.truetype("arial.ttf", 16)
+        except OSError:
+            font = ImageFont.load_default()
         draw.text((20, 20), "Accessibility panel open" if self.open else "Settings home", fill="black", font=font)
         for target, rect in RECTS.items():
             if target == OPEN and self.open or target == LARGE and not self.open:

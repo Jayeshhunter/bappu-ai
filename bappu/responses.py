@@ -207,6 +207,7 @@ def parse_response(content, *, capture, send_width, send_height, coord_mode, tex
             action_steps.append(
                 ActionStep(
                     action=step_action,
+                    element_id=raw_step.get("element_id"),
                     found=raw_step.get("found", step_action != "none") is True,
                     target=(
                         str(raw_step["target"])

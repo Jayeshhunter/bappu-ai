@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import os
 import hashlib
+from dataclasses import replace
 import sqlite3
 import sys
 import time
@@ -14,9 +16,12 @@ from pathlib import Path
 from uuid import uuid4
 
 from .config import TASK_DB
-from .control_verifier import CLICK_ACTIONS, observe, parse_goal, validate_click
+from .control_verifier import CLICK_ACTIONS, CLICK_ROLES, observe, parse_goal, validate_click
 from .guarded_task import control_context, controlled_turn
 from .imaging import describe_frame_change
+from .target_registry import TargetRegistry, stable_click,verified_point
+from .progress import track
+from .verification import parse_independent_goal, evaluate,parse_workspace_goal,workspace_status,workspace_step_predicate,workspace_stage,workspace_rename_state,workspace_editor_evidence,stable_workspace_editor,workspace_reopen_progress
 
 MAX_GOAL_LENGTH = 4000
 MAX_PLAN_STEPS = 8
@@ -38,21 +43,27 @@ def _short(value, limit=160):
 
 @contextmanager
 def desktop_lock(database):
-    # Windows releases the byte-range lock if the process is interrupted.
-    import msvcrt
-
+    # Keep the real Windows byte-range lock; enable offline fixture runs on POSIX.
     database.parent.mkdir(parents=True, exist_ok=True)
     with database.with_name("desktop.lock").open("a+b") as lock:
         lock.seek(0)
+        if os.name == "nt":
+            import msvcrt
+            acquire = lambda: msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+            release = lambda: msvcrt.locking(lock.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+            acquire = lambda: fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            release = lambda: fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
         try:
-            msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+            acquire()
         except OSError as exc:
             raise RuntimeError("Another persistent task is using the desktop.") from exc
         try:
             yield
         finally:
             lock.seek(0)
-            msvcrt.locking(lock.fileno(), msvcrt.LK_UNLCK, 1)
+            release()
 
 
 class TaskJournal:
@@ -288,7 +299,8 @@ def _reconcile_screenshot_step(journal, state, observation, proposal, actions, p
     result = verdict.get("result")
     if result == "satisfied":
         step["evidence"] = evidence
-    elif result != "not_satisfied" or not pending or verdict.get("retry_safe") is not True:
+    elif (state.get("model_routing", {}).get("hybrid") or result != "not_satisfied"
+          or not pending or verdict.get("retry_safe") is not True):
         # Strict mode may observe an unresolved effect twice, but never replay input.
         if (state.get('model_routing',{}).get('strict_contract') and pending
                 and result in ('not_satisfied','uncertain')
@@ -314,7 +326,19 @@ def _dispatch_model_batch(
 ):
     """Reject stale frames, then bind click preflight to the in-flight checkpoint."""
     fresh = capture()
-    if fresh != model_frame:
+    hybrid = state.get("model_routing", {}).get("hybrid", False)
+    fresh_controls = observe(provider) if hybrid else None
+    nav_action=replace(actions[0],action="click") if len(actions)==1 and actions[0].action=="double_click" and state.get("workspace_navigation_target")==actions[0].target else actions[0]
+    def verified_editor_input(action,controls,frame):
+        # Never generalize this exception to arbitrary editors or nontrivial changes.
+        if action.action!='type' and not (action.action=='press' and action.keys==['enter']):return False
+        contract=parse_workspace_goal(state['goal'],state.get('model_routing',{}).get('workspace_root'))
+        if not contract:return False
+        previous=state.get('workspace_editor_evidence')
+        current=workspace_editor_evidence(contract,provider,controls,state.get('workspace_editor_origin'))
+        return stable_workspace_editor(previous,current,model_frame,frame)
+    if fresh != model_frame and not (hybrid and len(actions)==1 and verified_editor_input(actions[0],fresh_controls,fresh)) and not (hybrid and len(actions) == 1 and stable_click(
+            provider, observed_controls, fresh_controls, nav_action, model_frame, fresh)):
         reason = "Desktop changed while the model was deciding; no action dispatched."
         state["last_observation"]["executor_feedback"] = reason
         journal.save(state, "stale_action_frame", {
@@ -331,11 +355,29 @@ def _dispatch_model_batch(
     state.pop('strict_stale_observations',None)
     def preflight(index):
         action = actions[index]
-        if action.action not in CLICK_ACTIONS:
+        if action.action not in CLICK_ACTIONS and not hybrid:
             return
         latest = observe(provider)
-        if latest.scope != observed_controls.scope:
+        if latest.issue or not latest.scope or latest.scope != observed_controls.scope:
             raise ValueError("The active control scope changed before dispatch.")
+        if action.action not in CLICK_ACTIONS:
+            if hybrid:
+                final_frame=capture()
+                if final_frame != model_frame and not verified_editor_input(action,latest,final_frame):
+                    raise ValueError("Non-click input requires an unchanged frame.")
+                if action.action == "type":
+                    old_focused = [c.id for c in observed_controls.controls if c.focused]
+                    new_focused = [c.id for c in latest.controls if c.focused]
+                    if len(old_focused) != 1 or new_focused != old_focused:
+                        raise ValueError("Typing requires a stable, independently focused control.")
+            return
+        if hybrid:
+            final_frame = capture()
+            stable = (stable_click(provider, observed_controls, latest, nav_action, model_frame, final_frame)
+                      if action.action == "click" or (action.action=="double_click" and state.get("workspace_navigation_target")==action.target) else
+                      final_frame == model_frame and latest == observed_controls)
+            if not stable:
+                raise ValueError("Target identity, bounds or visual state changed before dispatch.")
         failure = validate_click(provider, latest, action)
         if failure:
             raise ValueError(failure)
@@ -344,11 +386,31 @@ def _dispatch_model_batch(
         journal, state, actions, execute_batch, observation,
         preflight=preflight if provider is not None else None,
     )
+    if (state.get('workspace_stage') in ('edit_file','reopen_verify') and len(actions)==1
+            and actions[0].action=='double_click' and actions[0].target==state.get('workspace_navigation_target')
+            and state.get('pending') and all(e['receipt']=='dispatched' for e in state['pending']['entries'])):
+        state['workspace_editor_origin']=observed_controls.scope
+        if state.get('workspace_stage')=='reopen_verify' and state.get('workspace_returned_after_save'):
+            state['workspace_reopen_pending']=True
+        journal.save(state,'workspace_editor_open_dispatched',{'origin_scope':observed_controls.scope})
     if state["pending"] is None:
         state["last_observation"]["executor_feedback"] = (
             "The executor rejected the batch. Check the exact visible control name and coordinates."
         )
         journal.save(state, "action_feedback", state["last_observation"])
+        if hybrid:
+            # A rejected proposal made no effect. Never try it again indefinitely.
+            key=_encode([(a.action,a.target,a.screen_coordinates,a.text,a.keys) for a in actions])
+            previous=state.get('rejected_effect',{})
+            count=previous.get('count',0)+1 if previous.get('key')==key else 1
+            state['rejected_effect']={'key':key,'count':count}
+            if count>=2:
+                state['last_observation']['executor_feedback']='Repeated rejected effect; choose a different supported action or replan. No input dispatched.'
+                if state.get('replan_requests',0)>=2:return 'Repeated rejected effect after bounded replanning; stopped safely.'
+                state['replan_requests']=state.get('replan_requests',0)+1
+                state['replan_request']='Previous action was rejected twice by independent target/freshness validation. Use a distinct safe route, not the same click.'
+                journal.save(state,'rejected_effect_replan',state['replan_request'])
+            return None
         if provider is None:
             return "The executor rejected the batch before dispatch."
     return None
@@ -358,9 +420,16 @@ def _run(
     journal, state, analyze, capture, execute_batch, max_rounds, max_actions, report, provider,
     action_factory, show_progress,
 ):
+    hybrid = state.get("model_routing", {}).get("hybrid", False)
+    independent = parse_independent_goal(state["goal"]) if hybrid else None
+    workspace_contract=parse_workspace_goal(state["goal"],state.get("model_routing",{}).get("workspace_root")) if hybrid else None
+    if independent and independent["kind"] == "field_value" and hasattr(provider, "value_target"):
+        provider.value_target = independent["name"]
     for turn in range(max_rounds):
         context = _context(state)
         phase = context["phase"]
+        if workspace_contract:
+            context["artifact_progress"]={"workspace":workspace_contract["root"],"folder":workspace_contract["folder"],"file":workspace_contract["file"],**workspace_status(workspace_contract)}
         journal.save(state, "round_started", {"round": turn + 1, "phase": phase})
         # Write before the first capture, including on multi-frame rounds.
         if show_progress:
@@ -370,14 +439,130 @@ def _run(
         before = observe(provider) if provider is not None else None
         if before is not None:
             context["control_evidence"] = control_context(state, before)
+            if callable(getattr(provider,"foreground_hints",None)):
+                hint=provider.foreground_hints()
+                if isinstance(hint,str):context["application_hints"]=hint
+        editor=None
+        if workspace_contract:
+            editor=workspace_editor_evidence(workspace_contract,provider,before,state.get('workspace_editor_origin'))
+            if editor:
+                context['artifact_progress']['editor_content']={'present_required':editor['present_required'],'all_content_present':editor['all_content_present']}
+            directory=provider.foreground_directory() if callable(getattr(provider,'foreground_directory',None)) else None
+            if not isinstance(directory,str):directory=None
+            stage=workspace_stage(workspace_contract,workspace_status(workspace_contract),directory)
+            context['artifact_progress'].update(stage)
+            rename=workspace_rename_state(workspace_contract,directory,before) if stage['stage']=='create_file' else None
+            if rename:
+                context['artifact_progress']['inline_rename']=rename
+                context['artifact_progress']['next_required']='The file is still in an inline RENAME edit, not saved to disk under the requested name. Use the exact expected_input; then press Enter to commit. Do not click or open the file before the disk confirms its name.'
+            state['workspace_stage']=stage['stage']
+            state['workspace_editor_evidence']=editor
+            if editor and not editor['all_content_present']:
+                context['artifact_progress']['next_required']='Continue entering missing required content. The editor evidence lists strings already typed; do not repeat them. Use Enter to separate lines. Save only after all required content is present.'
+            elif editor and editor['all_content_present'] and not context['artifact_progress']['required_content_present']:
+                context['artifact_progress']['next_required']='All required editor text is present but not saved. Use Ctrl+S and verify on disk; do not retype.'
+            reopened=workspace_reopen_progress(state,workspace_status(workspace_contract),editor,stage['inside_target_folder'])
+            context['artifact_progress']['reopened_after_saved']=reopened
+            if editor and context['artifact_progress']['required_content_present'] and not reopened:
+                context['artifact_progress']['next_required']='Required content is saved. Close only the exact document, then reopen it from the authorized folder and verify content.'
+            if reopened and workspace_contract.get('reopen_required') and workspace_contract['required']:
+                state['status']='completed';state['pending']=None
+                file_path=str(Path(workspace_contract['root'])/workspace_contract['folder']/workspace_contract['file'])
+                state['verification']={'source':'workspace_filesystem_and_editor','status':'verified','reopened':True}
+                state['goal_evidence']=state['verification'];state['answer']='Saved and independently verified after reopening: '+file_path
+                journal.save(state,'workspace_goal_independently_verified',state['verification']);return None
+            step=_current(state)
+            if step and not state.get('pending') and workspace_step_predicate(workspace_contract,step['objective'],workspace_status(workspace_contract),editor) is True:
+                step['evidence']={'detail':'Independent named workspace artifact already established.','source':'workspace_filesystem'}
+                journal.save(state,'workspace_existing_milestone_verified',{'step_id':step['id'],'artifact_progress':context['artifact_progress']})
+                continue
+        registry = None
+        if hybrid:
+            if before is None or before.issue or not before.scope:
+                return "Hybrid execution requires an available foreground UI Automation scope."
+            if independent:
+                if independent["kind"] == "field_value":
+                    state.setdefault("independent_scope", before.scope)
+                    if before.scope != state["independent_scope"]:
+                        return "Independent field goal lost its original window scope."
+                result = evaluate(independent, before, state.get("independent_scope"))
+                context["independent_verification"] = result
+                state["verification"] = result
+                if result["status"] == "verified":
+                    state["status"] = "completed"
+                    state["pending"] = None
+                    state["goal_evidence"] = result
+                    state["answer"] = "The requested outcome was independently verified."
+                    journal.save(state, "independent_goal_verified", result)
+                    return None
+            repeated = track(state, before)
+            context["progress_feedback"] = {"unchanged_rounds": repeated,
+                                             "note": "Do not repeat dispatched effects; inspect or replan."}
+            if repeated >= 3 and state["check"] and not state["pending"]:
+                return "Repeated observation without semantic progress; stopped for inspection."
+            if phase == "act":
+                objective = (context["current_step"] or {}).get("objective", "")
+                registry = TargetRegistry(before, frames[-1][1], state["goal"] + " " + objective)
+                context["target_registry"] = registry.context()
         response = analyze(state["goal"], frames, context)
+        if hybrid and any(a.element_id for a in response.actions):
+            try:
+                if registry is None:
+                    raise ValueError("Target IDs are only valid in the current action observation.")
+                response.actions = [registry.resolve(a,provider,before) for a in response.actions]
+            except ValueError as exc:
+                return str(exc)
+        if workspace_contract and response.actions and len(response.actions)==1:
+            a=response.actions[0];stage=state.get('workspace_stage');folder=workspace_contract['folder'].casefold();target=(a.target or '').casefold()
+            rejection=None
+            if editor and a.action=='type' and a.text in editor['present_required']:
+                rejection='That exact requested text is already present in the verified editor. Do not type it again.'
+            if stage=='enter_folder':
+                if a.action in ('click','double_click') and target==folder:
+                    # A model-selected exact existing folder in a user-authorized navigation
+                    # stage is an open intent, not another New-folder operation.
+                    matches=before.named(a.target,CLICK_ROLES) if before else []
+                    point=verified_point(provider,before,matches[0]) if len(matches)==1 else None
+                    if point is None:
+                        return 'No independently verified hit point in the exact existing workspace folder.'
+                    info=frames[-1][1]
+                    response.actions=[replace(a,action='double_click',screen_coordinates=point,coordinates={'x':point['x']-info.offset_x,'y':point['y']-info.offset_y})]
+                    state['workspace_navigation_target']=a.target
+                    journal.save(state,'workspace_navigation_adapted',{'target':a.target,'from':'click','to':'double_click'})
+                elif (a.action in CLICK_ACTIONS and target not in (folder,)) or a.action=='type' or a.action=='hotkey' and a.keys==['ctrl','shift','n']:
+                    rejection='Existing target folder must be opened before any file creation; do not click New or create another folder.'
+            elif stage in ('edit_file','reopen_verify') and stage and context['artifact_progress']['inside_target_folder'] and a.action in ('click','double_click') and target in (workspace_contract['file'].casefold(),Path(workspace_contract['file']).stem.casefold()):
+                # The exact file already exists in the authorized Explorer directory;
+                # the display label may omit its extension. Require a unique UIA row.
+                labels={workspace_contract['file'].casefold(),Path(workspace_contract['file']).stem.casefold()}
+                matches=[c for c in before.controls if c.role=='ListItem' and c.name.casefold() in labels] if before else []
+                point=verified_point(provider,before,matches[0]) if len(matches)==1 else None
+                if point is None:return 'No independently verified hit point for exact existing workspace file.'
+                info=frames[-1][1]
+                response.actions=[replace(a,action='double_click',target=matches[0].name,screen_coordinates=point,coordinates={'x':point['x']-info.offset_x,'y':point['y']-info.offset_y})]
+                state['workspace_navigation_target']=matches[0].name
+                journal.save(state,'workspace_navigation_adapted',{'target':matches[0].name,'from':a.action,'to':'double_click','artifact':'file'})
+            elif stage=='create_file' and rename and a.action=='type' and (a.text or '').casefold()==workspace_contract['file'].casefold() and rename['extension_hidden']:
+                response.actions=[replace(a,text=rename['expected_input'])]
+                journal.save(state,'workspace_rename_extension_adapted',{'reason':'Visible extension is hidden; existing suffix is preserved.'})
+            elif stage=='create_file' and rename and rename['ready_to_confirm'] and a.action in ('click','double_click') and target in (rename['expected_input'].casefold(),workspace_contract['file'].casefold()):
+                response.actions=[replace(a,action='press',target=None,coordinates=None,screen_coordinates=None,element_id=None,keys=['enter'])]
+                journal.save(state,'workspace_rename_commit_adapted',{'reason':'Exact requested filename in focused inline rename; commit before opening.'})
+            elif stage=='create_file' and ((a.action in CLICK_ACTIONS and target=='folder') or (a.action=='type' and (a.text or '').casefold()==folder) or (a.action=='hotkey' and a.keys==['ctrl','shift','n'])):
+                rejection='Named folder already exists. Use New > Text Document, not Folder or repeated folder creation.'
+            if rejection:
+                state['last_observation']={'executor_feedback':rejection};state['workspace_stage_rejections']=state.get('workspace_stage_rejections',0)+1
+                journal.save(state,'workspace_stage_rejected',{'reason':rejection,'action':asdict(a)})
+                if state['workspace_stage_rejections']>=3:return 'Repeated action conflicts with independently established workspace stage.'
+                continue
+            state['workspace_stage_rejections']=0
         strict=bool(state.get('model_routing',{}).get('strict_contract'))
         if strict and provider is not None and len(response.actions)>1:
             return 'Strict live mode requires a fresh observation after each action; no batch dispatched.'
         if strict and response.actions:
             # Fingerprint exact model frame and proposed effect. Never replay the same
             # effect on unchanged visual evidence after a dispatched/ambiguous batch.
-            signature=hashlib.sha256(frames[-1][0]+_encode([{k:v for k,v in asdict(a).items() if k not in ('target','found')} for a in response.actions]).encode()).hexdigest()
+            signature=hashlib.sha256(frames[-1][0]+_encode([{k:v for k,v in asdict(a).items() if k not in ('target','found','element_id')} for a in response.actions]).encode()).hexdigest()
             if signature in state.get('strict_dispatched',[]):
                 return 'Repeated action on unchanged evidence; stopped rather than risk duplicate dispatch.'
         else:signature=None
@@ -429,9 +614,9 @@ def _run(
                 journal.save(state, "screenshot_requested", state["check"])
                 continue
 
-            def dispatch(actions, preflight):
+            def dispatch(actions, preflight, executor=execute_batch):
                 _dispatch(
-                    journal, state, actions, execute_batch, observation,
+                    journal, state, actions, executor, observation,
                     preflight=lambda _: preflight(), guarded=True,
                 )
 
@@ -458,12 +643,28 @@ def _run(
             continue
 
         has_step_result = bool(state["pending"]) or proposal.get("step") is not None
+        if has_step_result and workspace_contract and proposal.get('step') and not response.actions:
+            step=_current(state);pending=state.get('pending')
+            outcome=workspace_step_predicate(workspace_contract,step['objective'],workspace_status(workspace_contract),editor) if step else None
+            if outcome is not None and pending and all(e['receipt']=='dispatched' for e in pending['entries']):
+                if not outcome:
+                    # The named artifact is independently missing/incomplete. A prior action
+                    # did dispatch, so preserve its receipts/fingerprint and allow a distinct
+                    # continuation on fresh evidence, not replay of the same action.
+                    state['pending']=None
+                    state['last_observation']['executor_feedback']='Independent artifact or editor predicate not satisfied. Continue with a distinct action on the current UI; do not claim completion or repeat the dispatched action.'
+                    journal.save(state,'workspace_artifact_incomplete',{'batch_id':pending['id'],'status':workspace_status(workspace_contract),'step_id':step['id']})
+                    continue
+                proposal['step']['result']='satisfied';proposal['step']['evidence']='Independent artifact or editor predicate verified for named artifact.'
         if has_step_result:
             reason = _reconcile_screenshot_step(journal, state, observation, proposal, response.actions, provider)
             if reason:
                 return reason
 
         if response.task_complete:
+            if independent:
+                state["status"] = "unverified"
+                return "Model claimed completion but the independent outcome is not established."
             goal_evidence = _evidence(proposal.get("goal"), observation)
             if not response.actions and state["steps"] and not _current(state) and goal_evidence:
                 state["status"] = "unverified"
@@ -536,7 +737,14 @@ def run_task(
             }
             journal.save(state, "task_created")
         if model_routing:
+            old_hybrid = state.get("model_routing", {}).get("hybrid", False)
+            if resume_id and model_routing.get("hybrid", old_hybrid) != old_hybrid:
+                raise ValueError("Start a new task to change hybrid execution mode.")
             state["model_routing"] = state.get("model_routing", {}) | model_routing
+        if state.get("model_routing", {}).get("native_patterns") and not state.get("model_routing", {}).get("hybrid"):
+            raise ValueError("Native guarded patterns require hybrid mode.")
+        if state.get("model_routing", {}).get("hybrid"):
+            state["model_routing"].update(strict_contract=True, live_single_action=True)
         if provider is not None and "control_contract" not in state:
             state["control_contract"] = {
                 "requirements": parse_goal(state["goal"]), "scope": None, "guarded_attempts": 0,

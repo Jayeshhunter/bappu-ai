@@ -3,6 +3,7 @@
 from dataclasses import replace
 
 from .control_verifier import assess, clickable_for, confirm_point, observe
+from .target_registry import stable_click
 
 
 def contract_plan(state):
@@ -72,7 +73,10 @@ def controlled_turn(
     contract = state["control_contract"]
     fresh_frame = capture()
     after = observe(provider)
-    if (fresh_frame != frame or before.scope != after.scope
+    hybrid = state.get("model_routing", {}).get("hybrid", False)
+    stable = (hybrid and len(response.actions) == 1
+              and stable_click(provider, before, after, response.actions[0], frame, fresh_frame))
+    if ((fresh_frame != frame and not stable) or before.scope != after.scope
             or contract_checks(state, before) != contract_checks(state, after)):
         _feedback(journal, state, observation, "Screen or control state changed during inference. Observe again.",
                   "stale_control_observation")
@@ -209,6 +213,8 @@ def controlled_turn(
             for item in latest.controls if item.id in {entry["control_id"] for entry in protected}
         ):
             raise ValueError("The point overlaps a protected control.")
+        if hybrid and not stable_click(provider, after, latest, action, fresh_frame, capture()):
+            raise ValueError("Guarded target visual state changed before dispatch.")
         confirmed, failure = confirm_point(provider, latest, control, action.screen_coordinates)
         if not confirmed:
             raise ValueError(failure)
@@ -218,5 +224,16 @@ def controlled_turn(
         source=source, condition=result, selected_point=action.screen_coordinates,
         control={"id": control.id, "name": control.name, "bounds": control.bounds},
     )
-    dispatch([action], preflight)
+    native = state.get("model_routing", {}).get("native_patterns", False)
+    if native and callable(getattr(provider, "perform", None)):
+        # This is only for exact goal-bound toggles/invokers, never generic model input.
+        operation = "toggle" if requirement["kind"] == "toggle" else "invoke"
+        journal.save(state, "native_pattern_selected", {"operation": operation, "control_id": control.id})
+        def execute_native(actions, *, checkpoint):
+            checkpoint(0, "in_flight")
+            provider.perform(actions[0], control, after.scope, operation)
+            checkpoint(0, "dispatched")
+        dispatch([action], preflight, execute_native)
+    else:
+        dispatch([action], preflight)
     return None

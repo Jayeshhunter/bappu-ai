@@ -79,3 +79,4 @@ class ActionStep:
     direction: str | None
     amount: int | None
     wait_seconds: float | None
+    element_id: str | None = None

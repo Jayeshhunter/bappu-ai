@@ -57,6 +57,8 @@ class Control:
     enabled: bool = True
     toggle: bool | None = None
     invoke: bool = False
+    focused: bool = False
+    value: str | None = field(default=None, repr=False)
 
     def contains(self, point):
         left, top, right, bottom = self.bounds
