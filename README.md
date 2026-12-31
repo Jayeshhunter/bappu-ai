@@ -233,3 +233,54 @@ The new implementation is original Python built around the existing Bappu
 runner. Architectural inspiration: Microsoft UFO (UIA/visual targeting), Agent S
 (grounding/reflection), OpenAdapt (structured desktop observations) and OSWorld
 (independent task outcome evaluation). No upstream source files were copied.
+
+
+## Experimental LangGraph orchestration (feature branch only)
+
+Install the optional local package, then load both model IDs in LM Studio. The
+default pair is UI-Mate 9B for planning/recovery and Qwen3-VL-4B for visual
+grounding and verification. Override either ID explicitly. This option is
+restricted to local loopback, with no LangSmith tracing or screenshot output.
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install -r requirements-langgraph.txt
+.\.venv\Scripts\python.exe screen_agent.py --execute --langgraph --planner-model tencent_ui-mate-9b --executor-model qwen/qwen3-vl-4b --transport websocket "Open Accessibility settings"
+# Or use spoken input with clicky.py --execute --langgraph --voice and a local Vosk model.
+# Inspect or resume a stopped run with the existing commands (no mode switch):
+.\.venv\Scripts\python.exe screen_agent.py --task-status TASK_ID
+.\.venv\Scripts\python.exe screen_agent.py --resume TASK_ID
+```
+
+The state graph runs **observe → planner / visual grounder / verifier →
+validate → guarded dispatch or state transition → observe**. A separate
+recovery edge can request a new remaining plan only after repeated independent
+no-progress evidence, with at most two replan requests. It never replays an
+ambiguous or pending action. The graph and legacy driver share the same
+observation, action validation, durable dispatch receipts, independent
+verification and model transport code, rather than duplicating the safety loop.
+
+Graph state contains only routing/checkpoint metadata and receipt status.
+The existing SQLite journal is the authoritative durable state; resume
+reconstructs from that journal with a new observation, not from stale graph
+screenshots or an automatically replayed side-effect node. One serialized
+runtime owns the UI Automation COM context and desktop actions. An unexpected
+foreground change pauses before another screenshot/model request or dispatch.
+The only automatic window transition exception is an independently verified,
+explicitly authorized workspace file-open/return. Other cross-app transitions
+currently require restoring the original task window; they are not silently
+approved. A model completion claim remains insufficient for independent success.
+
+Offline graph tests use generated fixtures only:
+
+```powershell
+.\.venv\Scripts\python.exe -m unittest tests.test_langgraph_orchestration -v
+.\.venv\Scripts\python.exe -m unittest discover -s tests -v
+```
+
+This feature has not yet been validated on live desktop/GPU workloads. Compare
+it against the legacy hybrid driver using the **same** planner/grounder models,
+settings, task fixtures, and limits. A graph library alone does not establish
+better planning or faster execution. Only merge after independently verified
+task success, recovery, latency and safety metrics justify the change.
+
+Official graph API: https://docs.langchain.com/oss/python/langgraph/use-graph-api

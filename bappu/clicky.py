@@ -64,11 +64,13 @@ def transcribe_voice(model_path: Path, seconds: float = 15) -> str:
         return json.loads(recognizer.FinalResult()).get("text", "").strip()
 
 
-def run_instruction(instruction: str, execute: bool = False, *, planner_model=None, executor_model=None, planner_input=None, transport=None, single_model=False, max_tokens=None, hybrid=False, native_patterns=False) -> int:
+def run_instruction(instruction: str, execute: bool = False, *, planner_model=None, executor_model=None, planner_input=None, transport=None, single_model=False, max_tokens=None, hybrid=False, native_patterns=False, langgraph=False) -> int:
     if execute:
         flags = ["--execute"]
         if hybrid:
             flags.append("--hybrid")
+        if langgraph:
+            flags.append("--langgraph")
         if native_patterns:
             flags.append("--native-patterns")
         if transport:
@@ -95,6 +97,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Send a typed or spoken instruction to Screen Agent.")
     parser.add_argument("instruction", nargs="?", help="A typed question or instruction.")
     parser.add_argument("--execute", action="store_true", help="Start a persistent live desktop task.")
+    parser.add_argument("--langgraph", action="store_true", help="Experimental local LangGraph orchestration.")
     parser.add_argument("--hybrid", action="store_true", help="Opt in to hybrid desktop execution.")
     parser.add_argument("--native-patterns", action="store_true", help="Experimental guarded native UIA patterns.")
     planners = parser.add_mutually_exclusive_group()
@@ -108,9 +111,9 @@ def main() -> int:
     parser.add_argument("--vosk-model", type=Path, default=os.environ.get("VOSK_MODEL_PATH"),
                         help="Local extracted Vosk model directory.")
     args = parser.parse_args()
-    if args.native_patterns and not args.hybrid:
+    if args.native_patterns and not (args.hybrid or args.langgraph):
         parser.error("--native-patterns requires --hybrid")
-    if args.hybrid and not args.execute:
+    if (args.hybrid or args.langgraph) and not args.execute:
         parser.error("--hybrid requires --execute")
     if (args.planner_model or args.executor_model or args.planner_input or args.single_model or args.max_tokens is not None) and not args.execute:
         parser.error("model routing options require --execute")
@@ -134,6 +137,7 @@ def main() -> int:
             max_tokens=args.max_tokens,
             **({"hybrid": True} if args.hybrid else {}),
             **({"native_patterns": True} if args.native_patterns else {}),
+            **({"langgraph": True} if args.langgraph else {}),
         )
     except KeyboardInterrupt:
         print("\nStopped listening.", file=sys.stderr)

@@ -134,6 +134,7 @@ def build_parser() -> argparse.ArgumentParser:
     planners.add_argument("--single-model", action="store_true", help="Use one model for every phase.")
     parser.add_argument("--debug-save-screenshots", action="store_true", help="Explicitly persist exact model-input screenshots locally for debugging (default off).")
     parser.add_argument("--native-patterns", action="store_true", help="Experimental guarded UIA Invoke/Toggle with --hybrid.")
+    parser.add_argument("--langgraph", action="store_true", help="Experimental local LangGraph orchestration; implies guarded hybrid execution and separate planner.")
     parser.add_argument("--hybrid", action="store_true", help="Opt in to observation-local UI targets and independent progress checks.")
     parser.add_argument("--strict-contract", action="store_true", help="Opt in to strict-v2 local validation and structured model communication.")
     parser.add_argument("--native-ui-mate", action="store_true", help="Experimental UI-Mate native reactive mode (explicit approval before each live batch).")
@@ -242,6 +243,18 @@ def _local_socket_available(base_url, api_key):
 
 def _desktop_routing(args, saved=None):
     saved = saved or {}
+    graph=bool(getattr(args,"langgraph",False) or saved.get("langgraph"))
+    if graph:
+        from .graph_orchestrator import DEFAULT_PLANNER,DEFAULT_GROUNDING
+        if args.single_model:raise ValueError("LangGraph requires separate planner and grounding models.")
+        planner=args.planner_model or saved.get("planner") or DEFAULT_PLANNER
+        executor=args.model or saved.get("executor") or DEFAULT_GROUNDING
+        if planner==executor:raise ValueError("LangGraph planning and grounding models must be distinct.")
+        return {"planner":planner,"executor":executor,"planner_input":args.planner_input or saved.get("planner_input") or ("text" if planner==DESKTOP_PLANNER_MODEL else "vision"),
+                "max_tokens":args.max_tokens or saved.get("max_tokens") or DEFAULT_MAX_TOKENS,
+                "planner_max_tokens":args.max_tokens or saved.get("planner_max_tokens") or 4096,
+                "transport":args.transport or saved.get("transport") or "websocket",
+                "langgraph":True,"hybrid":True,"strict_contract":True,"live_single_action":True}
     env_model = os.environ.get("LM_STUDIO_MODEL")
     env_planner = os.environ.get("LM_STUDIO_PLANNER_MODEL")
     env_transport = os.environ.get("LM_STUDIO_TRANSPORT")
@@ -349,7 +362,7 @@ def main(argv: list[str] | None = None, *, captured_frame=None) -> int:
         saved_task = task_status(args.resume) if args.resume else {}
         if saved_task.get("native_mode"):
             parser.error("Native tasks cannot be resumed; inspect the screen and start a new task.")
-        if (args.hybrid or args.native_patterns) and (args.native_ui_mate or args.workflow or saved_task.get("workflow")):
+        if (args.hybrid or args.native_patterns or args.langgraph) and (args.native_ui_mate or args.workflow or saved_task.get("workflow")):
             parser.error("Hybrid mode is only available for ordinary persistent desktop tasks.")
         if args.native_fallback and not args.native_ui_mate:
             parser.error("--native-fallback requires --native-ui-mate")
@@ -366,11 +379,20 @@ def main(argv: list[str] | None = None, *, captured_frame=None) -> int:
             return _run_vscode_workflow(parser, args, saved_task)
         if args.stop_after or args.workflow_models:
             parser.error("--stop-after and --workflow-models require the controlled workflow")
+        graph=args.langgraph or saved_task.get("model_routing",{}).get("langgraph",False)
+        if graph:
+            if not args.execute or args.models or args.interactive or args.debug_save_screenshots or args.annotate:
+                parser.error("LangGraph requires ordinary persistent --execute/--resume, without screenshot output.")
+            address=urlsplit(normalize_base_url(args.base_url))
+            if address.scheme!="http" or address.hostname not in {"localhost","127.0.0.1","::1"} or address.username:
+                parser.error("LangGraph is limited to local LM Studio loopback.")
+            if find_spec("langgraph") is None:
+                parser.error("Install requirements-langgraph.txt to use --langgraph.")
         args.task_routing = (
             _desktop_routing(args, saved_task.get("model_routing"))
             if args.execute and not args.models else {}
         )
-        hybrid = args.hybrid or saved_task.get("model_routing", {}).get("hybrid", False)
+        hybrid = graph or args.hybrid or saved_task.get("model_routing", {}).get("hybrid", False)
         if args.hybrid and (not args.execute or args.models):
             parser.error("--hybrid requires live --execute mode")
         if hybrid:
