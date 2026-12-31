@@ -284,3 +284,38 @@ better planning or faster execution. Only merge after independently verified
 task success, recovery, latency and safety metrics justify the change.
 
 Official graph API: https://docs.langchain.com/oss/python/langgraph/use-graph-api
+
+
+## Experimental guarded local note tools
+
+For supported local file tasks, screenshots and simulated clicks are not
+necessary. The separate opt-in note tool route uses a local Qwen model to
+produce a compact typed create-only plan, validates exact requested folder,
+file and content, writes through ordinary exclusive filesystem operations,
+checks the saved bytes independently, then opens that exact file in real
+Windows Notepad. A new selected matching tab and independently read editor
+text must agree with disk before success is reported. No screenshots, shell
+commands, overwrites, linked/reparse paths, or remote services are used.
+
+Create only an empty, explicitly authorized direct child of Windows TEMP
+as the workspace boundary. The model creates requested children itself.
+For example:
+
+```powershell
+$workspace = Join-Path $env:TEMP ("BappuNote_" + [guid]::NewGuid().ToString("N"))
+New-Item -ItemType Directory -Path $workspace | Out-Null
+.\.venv\Scripts\python.exe screen_agent.py --execute --local-tools --workspace-root $workspace --planner-model qwen/qwen3-vl-4b 'Create a folder named Notes and save a text file named Handover.txt with the title "Handover" and three tasks: Review, Fix, and Test. Reopen the file in Notepad and verify the tasks. Tell me where it was saved.'
+```
+
+The local capability has deliberately narrow semantics: named folder and
+ordinary .txt file, quoted title, explicit task list, create/save/reopen.
+Unsupported mixed requests or unsafe paths are rejected before writing.
+If the user is actively using the desktop, the file can be saved but Notepad
+verification pauses; the result is partial, not a success claim. Existing
+same-name tabs are never read. The model selects content and paths, while
+independent verification is derived from the authorized user request.
+
+This is a distinct capability path, not an improvement attributed to
+LangGraph or the earlier vision-only desktop benchmark. Use it for file
+operations that can be safely and deterministically executed; the visual
+runner remains available for tasks requiring general GUI interaction.

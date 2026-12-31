@@ -134,6 +134,8 @@ def build_parser() -> argparse.ArgumentParser:
     planners.add_argument("--single-model", action="store_true", help="Use one model for every phase.")
     parser.add_argument("--debug-save-screenshots", action="store_true", help="Explicitly persist exact model-input screenshots locally for debugging (default off).")
     parser.add_argument("--native-patterns", action="store_true", help="Experimental guarded UIA Invoke/Toggle with --hybrid.")
+    parser.add_argument("--local-tools", action="store_true", help="Opt-in create-only local note tool route; requires an explicitly authorized empty TEMP workspace.")
+    parser.add_argument("--workspace-root", type=Path, help="Absolute existing empty disposable TEMP child for --local-tools.")
     parser.add_argument("--langgraph", action="store_true", help="Experimental local LangGraph orchestration; implies guarded hybrid execution and separate planner.")
     parser.add_argument("--hybrid", action="store_true", help="Opt in to observation-local UI targets and independent progress checks.")
     parser.add_argument("--strict-contract", action="store_true", help="Opt in to strict-v2 local validation and structured model communication.")
@@ -353,6 +355,17 @@ def main(argv: list[str] | None = None, *, captured_frame=None) -> int:
             return 1
         return 0
     args.execute = args.execute or bool(args.resume)
+    if args.local_tools:
+        if not args.execute or not args.instruction or not args.workspace_root or args.resume or args.interactive or args.image or args.models or args.workflow or args.native_ui_mate or args.langgraph or args.hybrid or args.native_patterns or args.debug_save_screenshots or args.annotate or args.api_key:
+            parser.error("--local-tools needs --execute, an explicit goal, and --workspace-root; it is separate from visual/workflow modes and uses only local LM Studio.")
+        try:
+            from .local_workspace_tools import execute_note, DEFAULT_TOOL_MODEL
+            result=execute_note(args.instruction,args.workspace_root,base_url=args.base_url,model=args.planner_model or args.model or DEFAULT_TOOL_MODEL,timeout=min(args.timeout,45))
+            print(json.dumps(result,ensure_ascii=False,indent=None if args.compact else 2))
+            return 0 if result["status"]=="completed" else 2
+        except (ValueError,RuntimeError,OSError) as exc:
+            print(f"Error: {exc}",file=sys.stderr);return 1
+    if args.workspace_root:parser.error("--workspace-root requires --local-tools.")
     if args.execute and args.image is not None:
         parser.error("--execute requires a live screen capture; it cannot be used with --image")
     if args.execute and args.monitor != 1:
