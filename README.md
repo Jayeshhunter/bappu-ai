@@ -368,23 +368,33 @@ offers, but a complete three-alternative recommendation remains unvalidated.
 Unit tests use offline evidence fixtures only.
 
 
-## Shared React / terminal task backend
+## General natural-language agent (React and terminal)
 
-The floating Electron overlay and CLI use `bappu/task_dispatcher.py` for
-read-only chat, screen questions, Chrome research, and the explicitly authorized
-create-only TEMP note capability. Start the overlay with `npm.cmd run desktop`
-from `second-cursor`. Type or speak into the same selected task mode. Progress
-and cooperative cancellation are surfaced in the UI. Ordinary chat never
-executes commands or purchases. Supported terminal equivalents:
+The floating Electron overlay has one natural-language input. The local model
+chooses an appropriate capability automatically: chat, current screen question,
+visible Chrome browsing, create-only local workspace or guarded desktop agent.
+There is no task or provider selector. Start the overlay with
+`npm.cmd run desktop` from `second-cursor`. The terminal uses the same shared
+dispatcher:
 
 ```powershell
-.\.venv\Scripts\python.exe screen_agent.py --chat "Hello Bappu"
-.\.venv\Scripts\python.exe screen_agent.py --screen-question "What is on my screen?"
-.\.venv\Scripts\python.exe screen_agent.py --web-research --research-provider chrome-retailers "Find smartphones in India with at least 16 GB of physical RAM and 256 GB of internal storage. Do not place an order."
+.\.venv\Scripts\python.exe screen_agent.py --agent "Find information about paracetamol and where it is sold"
+.\.venv\Scripts\python.exe screen_agent.py --agent "Explain binary search"
 ```
 
-For create-only local note execution select the TEMP workspace in the overlay
-and explicitly authorize it, or use the existing CLI `--execute --local-tools`
-flags. The directory must already exist, be empty and be a direct TEMP child.
-Cancel does not reverse completed writes. Hybrid/general desktop execution and
-LangGraph stay CLI-only; they are not silently enabled by overlay Submit.
+The general Chrome agent iteratively searches, opens observed links, reads
+pages, uses ordinary visible site-search fields, navigates safe browsing
+buttons, scrolls and checks source quotes. It opens an isolated Chrome window,
+not the user's signed-in profile. No search API is used. It stops at access
+challenges, never purchases, enters credentials or submits orders. Evidence is
+limited to observed pages, and unverified results are labeled.
+
+The general desktop route proposes approval for the requested scope before
+using the existing guarded hybrid/LangGraph runner and actual UI Automation/
+screen observation. It pauses at consequential or ambiguous actions instead of
+executing them. `--agent --approve` is the terminal equivalent of approving a
+routine scoped action. Supported create-only note requests use a disposable
+TEMP workspace; other requests may be attempted with the guarded desktop agent.
+Broad destructive, financial, credential or external communication actions
+are not silently performed. Progress and cooperative cancellation are shown in
+the overlay. Explicit specialist flags remain for benchmark comparison.

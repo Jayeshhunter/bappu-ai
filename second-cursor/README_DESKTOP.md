@@ -19,10 +19,9 @@ For an existing build, `npm.cmd run desktop:launch` opens the floating window di
 - Tap the small arrow to expand the panel without recording, type a question, and press the send button.
 - Select a loaded model. The default favors Qwen3-VL-4B when available.
 - The answer appears below the input. The model name and elapsed time appear alongside the answer.
-- Choose a task mode. Chat is the default read-only route; Ask about screen captures an in-memory screenshot and sends it only to local LM Studio. The overlay may appear in the screenshot.
-- Chrome research uses the same experimental India smartphone research as CLI `--web-research --research-provider chrome-retailers`. The direct retailer option avoids Google; the broader option uses Google and retailers. Visible Chrome is optional. No orders, accounts, or verification bypasses. Partial results are not recommendations.
-- Create note in TEMP uses the same guarded local tool pipeline as CLI `--execute --local-tools --workspace-root <path>`. Create an empty disposable direct child of Windows TEMP first, supply its absolute path, and check authorization. Only the supported named-folder/text-file/title/task-list/reopen story is allowed; it uses create-only paths and verifies the actual disk and Notepad contents.
-- General visual desktop execution, hybrid, and LangGraph remain terminal-only until a scoped approval UI is implemented.
+- Ask naturally. Bappu selects chat, screen reading, visible Chrome tools, safe file tools or guarded desktop actions automatically. No task/provider selection.
+- Chrome browsing uses the installed browser in an isolated session; public web searches and source reading are not limited to smartphones. It may navigate observed links, search a website, scroll or click safe browsing controls. It stops on verification, login, checkout or unsafe actions.
+- If the request requires executing local actions, Bappu shows the proposed scope for approval. Approved routine actions use the existing guarded desktop agent or create-only note capability; consequential actions stop for review.
 - Minimize or close the panel from its header. Cancel stops a local voice recording immediately; a running task cooperatively stops at its next safe checkpoint. A model request already in progress can take time to return. Completed file operations are retained and reported, not rolled back. The window shows progress and keeps the task busy until its final result.
 - Drag the panel by its header.
 
@@ -32,7 +31,7 @@ The speech model is installed at `../models/vosk-model-small-en-us-0.15`. Set `V
 
 React or microphone -> Electron preload (limited IPC) -> Electron main -> Python overlay bridge -> typed task dispatcher -> local model or independently verified capability. The terminal uses the same dispatcher for these modes. Progress and cancellation use explicit JSON line messages over the isolated subprocess; the renderer never chooses a process command.
 
-The renderer has no Node access or arbitrary process execution. Query bridge checks loopback endpoint and loaded model identifiers; no cloud API is called. Chat storage is disabled at the local API. Execution is opt-in and limited to the authorized create-only TEMP note capability; ordinary chat and screen questions never dispatch actions.
+The renderer has no Node access or arbitrary process execution. Query bridge checks loopback endpoint and loaded model identifiers; no cloud API is called. Chat storage is disabled at the local API. Execution is opt-in via the proposed scope, rather than a mode selection. General desktop uses the guarded hybrid/Graph runner. Sensitive or consequential actions still stop before dispatch.
 
 ```powershell
 # Python bridge regression tests, from Bappu root

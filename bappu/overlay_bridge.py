@@ -71,9 +71,9 @@ def ask(request,events=None):
     mode=request.get("mode")
     if mode is None:
         if request.get("webResearch") is True and request.get("includeScreen") is True:raise ValueError("Web research and desktop screenshots are separate modes.")
-        mode="research" if request.get("webResearch") is True else "screen" if request.get("includeScreen") is True else "chat"
-    if mode not in {"chat","screen","research","workspace"}:raise ValueError("Unsupported overlay mode.")
-    if request.get("authorized") is True and mode!="workspace":raise ValueError("Unexpected execution authorization.")
+        mode="research" if request.get("webResearch") is True else "screen" if request.get("includeScreen") is True else "auto"
+    if mode not in {"auto","chat","screen","research","workspace"}:raise ValueError("Unsupported overlay mode.")
+    if request.get("authorized") is True and mode not in {"workspace","auto"}:raise ValueError("Unexpected execution authorization.")
     base,key=connection()
     models=loaded_models(base,key);ids=[m["id"] for m in models]
     wanted=request.get("model") or os.environ.get("BAPPU_OVERLAY_MODEL")
@@ -88,7 +88,7 @@ def ask(request,events=None):
     began=time.monotonic()
     task=TaskRequest(mode,question.strip(),base,model,120 if mode=="chat" else 90 if mode=="screen" else 45,key,
         research_provider=provider,browser_visible=request.get("browserVisible") is True,
-        workspace_root=Path(root) if root else None,authorized=request.get("authorized") is True)
+        workspace_root=Path(root) if root else None,authorized=request.get("authorized") is True,approved_route=request.get("approvedRoute"))
     result=dispatch_task(task,events)
     return overlay_result(result,model,round(time.monotonic()-began,2))
 

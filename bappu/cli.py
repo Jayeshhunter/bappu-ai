@@ -134,6 +134,8 @@ def build_parser() -> argparse.ArgumentParser:
     planners.add_argument("--single-model", action="store_true", help="Use one model for every phase.")
     parser.add_argument("--debug-save-screenshots", action="store_true", help="Explicitly persist exact model-input screenshots locally for debugging (default off).")
     parser.add_argument("--native-patterns", action="store_true", help="Experimental guarded UIA Invoke/Toggle with --hybrid.")
+    parser.add_argument("--agent", action="store_true", help="General natural-language tool agent, same as floating overlay.")
+    parser.add_argument("--approve", action="store_true", help="Explicitly approve routine scoped local desktop/file work in --agent mode.")
     parser.add_argument("--chat", action="store_true", help="Use shared read-only local text chat, without a screenshot.")
     parser.add_argument("--screen-question", action="store_true", help="Use shared read-only screen question, without action execution.")
     parser.add_argument("--web-research", action="store_true", help="Opt-in bounded local-model read-only smartphone research with Chrome or free keyless search.")
@@ -362,6 +364,17 @@ def main(argv: list[str] | None = None, *, captured_frame=None) -> int:
     args.execute = args.execute or bool(args.resume)
     if args.browser_visible and not (args.web_research and args.research_provider in {"chrome","chrome-retailers"}):
         parser.error("--browser-visible requires --web-research --research-provider chrome.")
+    if args.approve and not args.agent:parser.error("--approve requires --agent.")
+    if args.agent:
+        if not args.instruction or any((args.chat,args.screen_question,args.web_research,args.local_tools,args.execute,args.resume,args.image,args.interactive,args.models,args.workflow,args.native_ui_mate,args.langgraph,args.hybrid,args.debug_save_screenshots,args.annotate,args.workspace_root,args.api_key)):
+            parser.error("--agent accepts a single goal and optional --approve; do not combine explicit modes.")
+        try:
+            from .task_dispatcher import TaskRequest,TaskEvents,dispatch_task
+            events=TaskEvents(lambda stage,message:print(message,file=sys.stderr,flush=True))
+            r=dispatch_task(TaskRequest("auto",args.instruction,args.base_url,args.model or DEFAULT_MODEL,args.timeout,authorized=args.approve),events)
+            print(json.dumps(r,ensure_ascii=False,indent=None if args.compact else 2));return 0 if r["status"]=="completed" else 2
+        except (ValueError,RuntimeError,OSError) as exc:
+            print(f"Error: {exc}",file=sys.stderr);return 1
     if args.chat or args.screen_question:
         if sum(bool(x) for x in (args.chat,args.screen_question,args.web_research,args.local_tools,args.execute,args.resume,args.image,args.interactive,args.models,args.workflow,args.native_ui_mate,args.langgraph,args.hybrid,args.debug_save_screenshots,args.annotate,args.workspace_root))!=1:
             parser.error("Shared read-only chat/screen mode cannot be combined with other execution or capture modes.")

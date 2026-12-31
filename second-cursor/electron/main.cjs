@@ -5,8 +5,8 @@ const fs = require('node:fs');
 const root = path.resolve(__dirname, '..', '..');
 const py = path.join(root, '.venv', 'Scripts', 'python.exe');
 const collapsed = { width: 86, height: 92 };
-const expanded = { width: 400, height: 690 };
-let win, activeVoice, activeAsk; let lastSources = new Set();
+const expanded = { width: 400, height: 600 };
+let win, activeVoice, activeAsk; let lastSources = new Set(); let pendingApproval;
 
 function resize(open) {
   if (!win || win.isDestroyed()) return;
@@ -104,19 +104,25 @@ app.whenReady().then(() => {
     if(activeVoice || activeAsk) return {ok:false,error:'Bappu is busy.'};
     return runBridge({action:'transcribe'},24000,'voice');
   });
-  ipcMain.handle('overlay:cancel',e=>{trusted(e);activeVoice?.kill();requestCancel(activeAsk);});
+  ipcMain.handle('overlay:cancel',e=>{trusted(e);pendingApproval=undefined;activeVoice?.kill();requestCancel(activeAsk);});
   ipcMain.handle('overlay:ask',async(e,request)=>{
     trusted(e);
     if(activeAsk || activeVoice) return {ok:false,error:'Bappu is busy.'};
     if(!request || typeof request.question!=='string' || request.question.length>4000) return {ok:false,error:'Invalid question.'};
     if(request.model && (typeof request.model!=='string' || request.model.length>200)) return {ok:false,error:'Invalid model.'};
-    const mode=request.mode||'chat';
-    if(!['chat','screen','research','workspace'].includes(mode))return {ok:false,error:'Unsupported mode.'};
-    if(mode==='workspace' && (request.authorized!==true || typeof request.workspaceRoot!=='string' || !path.isAbsolute(request.workspaceRoot)))return {ok:false,error:'Authorize an existing empty TEMP workspace first.'};
-    if(mode!=='workspace' && request.authorized===true)return {ok:false,error:'Unexpected execution authorization.'};
-    if(mode==='research' && !['chrome','chrome-retailers'].includes(request.researchProvider))return {ok:false,error:'Choose Chrome research.'};
-    lastSources = new Set();
-    const result = await runBridge({action:'ask',question:request.question,model:request.model,mode,researchProvider:request.researchProvider,browserVisible:mode==='research'&&request.browserVisible===true,workspaceRoot:mode==='workspace'?request.workspaceRoot:undefined,authorized:mode==='workspace'&&request.authorized===true},mode==='research'||mode==='workspace'?250000:135000,'ask');
+    let approvedRoute;
+    if(request.approved===true){
+      if(!pendingApproval||pendingApproval.question!==request.question||pendingApproval.model!==request.model)return {ok:false,error:'No matching pending task approval.'};
+      approvedRoute=pendingApproval.route;
+    }
+    pendingApproval=undefined;lastSources=new Set();
+    const hideForDesktop=approvedRoute==='desktop';
+    if(hideForDesktop)win.hide();
+    const result=await runBridge({action:'ask',question:request.question,model:request.model,mode:'auto',authorized:!!approvedRoute,approvedRoute},400000,'ask');
+    if(hideForDesktop&&win&&!win.isDestroyed()){win.showInactive();win.setAlwaysOnTop(true);}
+    if(result.pendingRoute&&['workspace','desktop'].includes(result.pendingRoute)){
+      pendingApproval={question:request.question,model:request.model,route:result.pendingRoute};
+    }
     for (const source of result.sources || []) {
       try { const parsed=new URL(source.url); if(parsed.protocol==='https:' && !parsed.username && !parsed.password && (!parsed.port || parsed.port==='443')) lastSources.add(source.url); } catch {}
     }

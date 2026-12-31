@@ -42,3 +42,6 @@ html.overlay-root, html.overlay-root body, html.overlay-root #root{background:tr
 .model-label input {width:100%;box-sizing:border-box;background:#18213a;color:#e7eafa;border:1px solid #394568;border-radius:6px;padding:6px;}
 .overlay-content {overflow-y:auto;}
 .overlay-response p {white-space:pre-wrap;}
+
+.approval-panel {display:grid;gap:6px;padding:9px;border:1px solid #5263a0;border-radius:8px;background:#202b46;color:#e7eafa;font-size:12px;}
+.approval-panel button{padding:6px;color:#e7eafa;background:#344778;border:0;border-radius:6px;}
