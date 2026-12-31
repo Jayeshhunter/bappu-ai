@@ -134,6 +134,9 @@ def build_parser() -> argparse.ArgumentParser:
     planners.add_argument("--single-model", action="store_true", help="Use one model for every phase.")
     parser.add_argument("--debug-save-screenshots", action="store_true", help="Explicitly persist exact model-input screenshots locally for debugging (default off).")
     parser.add_argument("--native-patterns", action="store_true", help="Experimental guarded UIA Invoke/Toggle with --hybrid.")
+    parser.add_argument("--web-research", action="store_true", help="Opt-in bounded local-model read-only smartphone research with Chrome or free keyless search.")
+    parser.add_argument("--browser-visible", action="store_true", help="Show isolated Chrome windows during explicit Chrome research (default headless).")
+    parser.add_argument("--research-provider", choices=("tavily","firecrawl","chrome","chrome-retailers"), default="tavily", help="Explicit Chrome or official keyless search provider; never auto-switch around limits.")
     parser.add_argument("--local-tools", action="store_true", help="Opt-in create-only local note tool route; requires an explicitly authorized empty TEMP workspace.")
     parser.add_argument("--workspace-root", type=Path, help="Absolute existing empty disposable TEMP child for --local-tools.")
     parser.add_argument("--langgraph", action="store_true", help="Experimental local LangGraph orchestration; implies guarded hybrid execution and separate planner.")
@@ -355,6 +358,18 @@ def main(argv: list[str] | None = None, *, captured_frame=None) -> int:
             return 1
         return 0
     args.execute = args.execute or bool(args.resume)
+    if args.browser_visible and not (args.web_research and args.research_provider in {"chrome","chrome-retailers"}):
+        parser.error("--browser-visible requires --web-research --research-provider chrome.")
+    if args.web_research:
+        if not args.instruction or args.execute or args.local_tools or args.resume or args.image or args.interactive or args.models or args.workflow or args.native_ui_mate or args.langgraph or args.hybrid or args.debug_save_screenshots or args.annotate or args.api_key:
+            parser.error("--web-research is a read-only explicit question, separate from execution and screenshot modes.")
+        try:
+            from .web_research import run_research,DEFAULT_RESEARCH_MODEL
+            result=run_research(args.instruction,base_url=args.base_url,model_name=args.planner_model or args.model or DEFAULT_RESEARCH_MODEL,provider=args.research_provider,timeout=min(args.timeout,45),browser_visible=args.browser_visible)
+            print(json.dumps(result,ensure_ascii=False,indent=None if args.compact else 2))
+            return 0 if result["status"]=="completed" else 2
+        except (ValueError,RuntimeError,OSError) as exc:
+            print(f"Error: {exc}",file=sys.stderr);return 1
     if args.local_tools:
         if not args.execute or not args.instruction or not args.workspace_root or args.resume or args.interactive or args.image or args.models or args.workflow or args.native_ui_mate or args.langgraph or args.hybrid or args.native_patterns or args.debug_save_screenshots or args.annotate or args.api_key:
             parser.error("--local-tools needs --execute, an explicit goal, and --workspace-root; it is separate from visual/workflow modes and uses only local LM Studio.")

@@ -319,3 +319,50 @@ This is a distinct capability path, not an improvement attributed to
 LangGraph or the earlier vision-only desktop benchmark. Use it for file
 operations that can be safely and deterministically executed; the visual
 runner remains available for tasks requiring general GUI interaction.
+
+
+## Experimental local read-only web research
+
+A separate research path lets the local text-capable model plan short search
+queries, select retrieved source IDs, extract public evidence, and compare
+verified offers. No normal browser profile, screenshots, checkout, sign-in,
+payments, or arbitrary model-generated URLs are involved.
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install -r requirements-mcp.txt
+.\.venv\Scripts\python.exe screen_agent.py --web-research --research-provider chrome-retailers --planner-model qwen/qwen3-vl-4b "Find smartphones in India with at least 16 GB of physical RAM and 256 GB of internal storage. Compare current retailer prices and availability. Do not place an order."
+```
+
+The narrow smartphone comparison route requires explicit India physical RAM
+and internal storage thresholds. It accepts only exact retrieved direct
+product links from known reputable retailers, independently checks quoted
+physical RAM, storage and price in the same offer, and excludes virtual RAM,
+conditional effective prices or unsupported claims. Missing discount,
+warranty, stock and delivery evidence is marked unknown. A best-value
+comparison requires three independently verified distinct model offers.
+
+Provider selection is explicit. For browser-only research use `--research-provider chrome`:
+local Chrome via Playwright, in a fresh non-persistent headless profile (add
+`--browser-visible` to watch), reads Google
+and independent first-party retailer search pages, then exact observed product links.
+No search API, purchase, sign-in, screenshot persistence, or verification bypass.
+A blocked site is not retried; unverified offer evidence never becomes a recommendation.
+Use `--research-provider chrome-retailers` to select only Amazon India and Flipkart
+first-party browse pages, without any Google search or Croma access.
+The default uses Tavily's documented free
+rate-limited keyless MCP; it respects a bounded Retry-After and stops if the
+limit persists. Alternatively select `--research-provider firecrawl` for
+Firecrawl's separately documented anonymous Search MCP; direct product pages
+are then read with the existing local public web MCP, which stops on blocks.
+Neither route signs up, pays, rotates identity, solves human verification,
+or silently switches provider. If a provider denies anonymous access, the
+application reports a blocked/partial result rather than inventing offers.
+
+Official docs:
+- https://docs.tavily.com/documentation/keyless
+- https://docs.firecrawl.dev/mcp-server/keyless
+- https://docs.firecrawl.dev/rate-limits
+
+The Chrome route has retrieved live retailer pages and verified individual
+offers, but a complete three-alternative recommendation remains unvalidated.
+Unit tests use offline evidence fixtures only.
