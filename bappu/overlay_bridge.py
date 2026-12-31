@@ -88,7 +88,7 @@ def ask(request,events=None):
     began=time.monotonic()
     task=TaskRequest(mode,question.strip(),base,model,120 if mode=="chat" else 90 if mode=="screen" else 45,key,
         research_provider=provider,browser_visible=request.get("browserVisible") is True,
-        workspace_root=Path(root) if root else None,authorized=request.get("authorized") is True,approved_route=request.get("approvedRoute"))
+        workspace_root=Path(root) if root else None,authorized=request.get("authorized") is True,approved_route=request.get("approvedRoute"),approved_plan=request.get("approvedPlan"))
     result=dispatch_task(task,events)
     return overlay_result(result,model,round(time.monotonic()-began,2))
 

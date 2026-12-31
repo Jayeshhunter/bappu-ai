@@ -39,3 +39,13 @@ The renderer has no Node access or arbitrary process execution. Query bridge che
 # Existing React build, from second-cursor
 npm.cmd run build
 ```
+
+
+Composite requests can chain public browser evidence, registered app launch,
+verified Calculator arithmetic, independently recognized control state, and a
+new TEMP text note. Review the ordered plan once; subsequent stages receive
+only verified typed receipts. The task stops before dependent work if evidence
+is missing. Completion shows the stage-level source, display, control and
+disk/Notepad verification evidence, not just the model's assertion. The
+overlay hides while a local app needs foreground access and returns on finish.
+Use Ctrl+Shift+F12 to request cancellation while the overlay is hidden.

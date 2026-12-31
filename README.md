@@ -397,3 +397,35 @@ TEMP workspace; other requests may be attempted with the guarded desktop agent.
 Broad destructive, financial, credential or external communication actions
 are not silently performed. Progress and cooperative cancellation are shown in
 the overlay. Explicit specialist flags remain for benchmark comparison.
+
+
+## Composite task orchestration
+
+The same single natural-language input can now request several capabilities
+in one task. A local model selects the ordered high-level tools; a deterministic
+compiler binds the original user clauses, explicit app names, arithmetic
+operands, artifact names and typed dependencies. The complete scoped plan is
+shown for approval before any local side effects. The overlay retains that
+exact approved plan rather than asking the model to generate a new one.
+
+Currently supported composite stages are public browser evidence, registered
+Windows app launch, bounded explicit arithmetic through actual Calculator
+UI Automation buttons, independently recognized native desktop control state,
+and create-only text notes in a new disposable TEMP child. A note is rendered
+only from verified earlier source quotes/URLs or independently observed numeric
+receipts, not model-written guessed content. It is read back from disk and
+reopened in actual Notepad for independent verification. Unverified stages
+block dependent actions. A limited planning/quote-selection repair may run
+before dispatch; ambiguous effects are not replayed. Cancel retains completed
+receipts and created files.
+
+Example terminal entry point remains:
+
+```powershell
+.\.venv\Scripts\python.exe screen_agent.py --agent "Open Calculator and calculate 12 multiplied by 8. Show History. Create a folder named Demo inside Windows temporary folder and a file named Result.txt with the observed result. Reopen it and verify."
+```
+
+The overlay presents a scoped approval button; terminal execution requires
+`--approve`. General arbitrary cross-app actions, multiple calculations or
+unstructured filesystem operations remain limited by the available capabilities
+and verification. Consequential actions are not automatically performed.

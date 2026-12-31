@@ -24,6 +24,17 @@ class AutoAgentTests(unittest.TestCase):
         self.assertEqual(r["sources"][0]["url"],pages["P1"]["url"])
         pages["P1"]["url"]="https://www.bing.com/search?q=example"
         with self.assertRaises(ResearchError):verified_answer([{"source_id":"P1","claim":"Listed in stock","quote":"In stock today."}],pages)
+    def test_required_browser_receipt_repair_uses_actual_quote_source(self):
+        model=Mock();model.calls=[]
+        model.predict.side_effect=[{"search_terms":"Python latest release","homepage":"","source_ids":["python"]},
+            {"claims":[{"source_id":"P1","claim":"Latest release","quote":"Latest: Python 3.15.3"}]}]
+        browser=Mock();browser.blocked=set();browser.__enter__=Mock(return_value=browser);browser.__exit__=Mock(return_value=False)
+        browser.navigate.return_value={"status":"ok","url":"https://www.python.org/","title":"Python","text":"Latest: Python 3.15.3","links":[],"search_box":False}
+        with patch("bappu.browser_agent.homepage_url",side_effect=lambda u:u):
+            r=run_browser("Find latest stable Python release",base_url=BASE,model_name="qwen",model=model,browser_factory=lambda **_:browser,first_party_only=True,require_evidence=True)
+        self.assertEqual(r["status"],"completed")
+        self.assertEqual(r["verified_claims"][0]["source_url"],"https://www.python.org/")
+
     def test_iterative_browser_model_calls(self):
         model=Mock();model.calls=[]
         model.predict.side_effect=[

@@ -99,7 +99,8 @@ def execute_exact_controls(goal,events,provider=None):
     for req in requirements:
         events.check();snap=provider.snapshot();verdict=assess(req,snap)
         if snap.scope!=scope:return {"status":"paused","reason":"Foreground app changed.","control_receipts":receipts}
-        if verdict["status"]=="verified":continue
+        if verdict["status"]=="verified":
+            receipts.append({"target":req["name"],"dispatched":False,"verified":True,"verification":verdict});continue
         target=clickable_for(req,snap)
         if verdict["status"]!="mismatch" or not target or CONSEQUENTIAL.search(target.name):
             return {"status":"paused","reason":"Control no longer uniquely safe to invoke.","control_receipts":receipts}
@@ -120,7 +121,7 @@ def execute_exact_controls(goal,events,provider=None):
             events.check();after=provider.snapshot()
             if after.scope!=scope:break
             verdict=assess(req,after)
-            if verdict["status"]=="verified":item.update(verified=True,evidence=verdict["detail"]);break
+            if verdict["status"]=="verified":item.update(verified=True,evidence=verdict["detail"],verification=verdict);break
             time.sleep(.2)
         if not item["verified"]:return {"status":"paused","reason":"Control invoked once, but independent outcome not established; no replay.","control_receipts":receipts}
     return {"status":"completed","answer":"Requested desktop control state independently verified.","control_receipts":receipts}
