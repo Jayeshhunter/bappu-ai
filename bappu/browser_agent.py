@@ -28,7 +28,7 @@ PUBLIC_START_PAGES={
 }
 ENTITY_SCHEMA={"type":"object","additionalProperties":False,"required":["term"],"properties":{"term":{"type":"string","minLength":1,"maxLength":160}}}
 INTENT_SCHEMA={"type":"object","additionalProperties":False,"required":["search_terms","homepage","source_ids"],"properties":{"search_terms":{"type":"string","minLength":1,"maxLength":160},"homepage":{"type":"string","maxLength":200},"source_ids":{"type":"array","maxItems":3,"items":{"enum":list(PUBLIC_START_PAGES)}}}}
-ROUTE_SCHEMA={"type":"object","additionalProperties":False,"required":["route"],"properties":{"route":{"enum":["chat","screen","browser","workspace","desktop"]}}}
+ROUTE_SCHEMA={"type":"object","additionalProperties":False,"required":["route"],"properties":{"route":{"enum":["chat","screen","browser","workspace","desktop","composite"]}}}
 
 DENY_PATH=re.compile(r"(?:^|/)(?:log[ -]?in|sign[ -]?in|sign[ -]?up|logout|account|checkout|cart|basket|payment|register|order|buy|subscribe|download|upload|auth)(?:/|$)",re.I)
 DENY_QUERY=re.compile(r"(?:^|&)(?:token|access_token|password|api_key|session|email|login|phone|otp)=",re.I)
@@ -51,7 +51,7 @@ def route_goal(goal,model):
             "Browser: any research requiring public internet, current information, products, places, medicines or websites, including a request to browse/open Chrome. "
             "Chat: answer general conceptual questions without browsing or action. Screen: read/analyze the current screen, no changes. "
             "Workspace: create a specific local text note or file. Desktop: other local app/computer actions requiring explicit user approval. "
-            "Do not execute anything while choosing. Return only JSON.")
+            "Composite: several requested outcomes requiring different capabilities, e.g. retrieve public information then save verified evidence to a file, or calculate in an app and preserve result in a note. Never discard later requested outcomes. Do not execute anything while choosing. Return only JSON.")
     return model.predict("route",system,goal,ROUTE_SCHEMA,max_tokens=60)["route"]
 
 def _normalized(s):return " ".join(str(s).split()).casefold()
@@ -77,7 +77,7 @@ def verified_answer(claims,pages):
         # Search results are discovery, not a verified first-party claim.
         if (urlsplit(source["url"]).hostname or "") in {"www.google.com","google.com","www.bing.com","bing.com"}:continue
         # No ungrounded model claim is treated as an independent factual proof.
-        rows.append({"claim":row["claim"],"quote":row["quote"],"source_id":row["source_id"]})
+        rows.append({"claim":row["claim"],"quote":row["quote"],"source_id":row["source_id"],"source_url":source["url"],"source_title":source["title"]})
         sources[row["source_id"]]={"title":source["title"],"url":source["url"]}
     if not rows:raise ResearchError("No answer claim had a verbatim quote from an observed public page.")
     text="\n\n".join(x["claim"]+"\nEvidence: “"+x["quote"]+"” ["+x["source_id"]+"]" for x in rows)
@@ -231,7 +231,7 @@ class PublicChrome:
     def read(self):
         return self._snapshot()
 
-def run_browser(goal,*,base_url,model_name,timeout=35,events=None,model=None,browser_factory=PublicChrome,headless=False,known_search_blocked=False,first_party_only=False):
+def run_browser(goal,*,base_url,model_name,timeout=35,events=None,model=None,browser_factory=PublicChrome,headless=False,known_search_blocked=False,first_party_only=False,require_evidence=False):
     model=model or LocalResearchModel(base_url,model_name,timeout)
     start=time.monotonic();pages={};links={};history=[];fallback_required=known_search_blocked or first_party_only;search_denied=known_search_blocked or first_party_only;alt_used=first_party_only;force_alt=False;follow_recovery_used=False;seen=set();result={"status":"unverified","mode":"browser","sources":[]}
     def record(op,obs,query=None):
@@ -245,6 +245,28 @@ def run_browser(goal,*,base_url,model_name,timeout=35,events=None,model=None,bro
                 lid="L"+str(len(links)+1);links[lid]=l["url"];observed.append({"id":lid,**l})
             obs={**obs,"id":pid,"links":observed}
         history.append({"action":op,**obs})
+    def evidence_repair(executor):
+        """One bounded no-action quote selection from already fetched pages."""
+        if not pages:return None
+        rows=[]
+        for pid,p in pages.items():
+            # Highlight likely observable fact lines from the existing text;
+            # the model still chooses exact source ID and quote.
+            text=p["text"];lines=text.splitlines()
+            relevant=[line for line in lines if re.search(r"\b(?:latest|stable|release|version|result|published)\b",line,re.I)][:20]
+            rows.append({"id":pid,"url":p["url"],"title":p["title"],"text":text[:2200],"candidate_lines":relevant})
+        schema={"type":"object","additionalProperties":False,"required":["claims"],"properties":{"claims":{"type":"array","minItems":1,"maxItems":4,
+            "items":{"type":"object","additionalProperties":False,"required":["source_id","claim","quote"],"properties":{"source_id":{"enum":list(pages)},"claim":{"type":"string","maxLength":300},"quote":{"type":"string","minLength":4,"maxLength":400}}}}}}
+        try:
+            if events:events.emit("browser_verify","Repairing evidence selection from already observed public pages.")
+            selected=executor.submit(model.predict,"browser_receipt_repair",
+                "Select verbatim contiguous quotes that directly answer the user's exact informational question. Choose actual page ID, exact quote and short faithful claim. No browser action, no invented fact, no guess. Use a candidate line only if it answers the requested fact.",
+                goal+"\nOBSERVED PAGES: "+json.dumps(rows,ensure_ascii=False),schema,max_tokens=280).result()
+            found=verified_answer(selected["claims"],pages)
+            if re.search(r"\b(?:latest|stable)\b.*\b(?:release|version)\b",goal,re.I) and not any(re.search(r"\d+\.\d+",x["quote"]) and re.search(r"latest|release|version",x["quote"],re.I) for x in found["verified_claims"]):
+                return None
+            return found
+        except ResearchError:return None
     system=("You control a real public Chrome browser, read-only. Current date "+datetime.now(timezone.utc).date().isoformat()+". "
             "Correct obvious spelling errors while preserving the requested item and intent. Choose exactly ONE next action. search: normal Google search with short query. search_alt: separately operated Bing public search page, at most once if Google unavailable; never retry a blocked engine. navigate: public HTTPS homepage or official known site; never invent product-specific links. follow: exact observed link ID. site_search: search within visible site search box. click: exact current observed browsing button ID (e.g. Next or Show more). scroll: up/down. read: current page. answer: claims array with exact source P-ID and verbatim contiguous quote for each factual claim. stop: reason as argument. "
             "Use only current browser observations; no guesses, payments, orders, login, prescription medicine purchase, personal data, medical dosing, account forms or challenge bypass. "
@@ -304,6 +326,9 @@ def run_browser(goal,*,base_url,model_name,timeout=35,events=None,model=None,bro
             # adjacent explicit stock evidence, not an unsupported model claim.
             wants_availability=bool(re.search(r"\b(?:where.{0,45}(?:get|buy|find|purchase)|availability|in stock|where.{0,30}sold)\b",goal,re.I))
             evidence=availability_receipts(pages,search_terms) if wants_availability else None
+            if require_evidence and not evidence:
+                selected=evidence_repair(inference)
+                if selected:evidence={"status":"completed",**selected}
             if evidence:
                 result.update(evidence)
             for turn in range(0 if evidence else MAX_ROUNDS):
@@ -416,6 +441,10 @@ def run_browser(goal,*,base_url,model_name,timeout=35,events=None,model=None,bro
                 record(op,obs,search_terms if op=="site_search" and first_party_only else arg if op=="site_search" else None)
             else:
                 if not evidence:result["reason"]="Browser action budget reached."
+            if require_evidence and result["status"]!="completed" and pages:
+                selected=evidence_repair(inference)
+                if selected:
+                    result.update(selected);result["status"]="completed";result.pop("reason",None)
     except Exception as exc:
         from .task_dispatcher import TaskCancelled
         if isinstance(exc,TaskCancelled):result["status"]="cancelled"

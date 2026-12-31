@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, screen, session, shell } = require('electron');
+const { app, BrowserWindow, ipcMain, screen, session, shell, globalShortcut } = require('electron');
 const { spawn } = require('node:child_process');
 const path = require('node:path');
 const fs = require('node:fs');
@@ -56,7 +56,7 @@ function runBridge(request, timeoutMs, tag) {
           if(!line)continue;
           try{
             const msg=JSON.parse(line);
-            if(msg.event==='progress' && win && !win.isDestroyed())win.webContents.send('overlay:progress',{stage:msg.stage,message:msg.message});
+            if(msg.event==='progress' && win && !win.isDestroyed()){win.webContents.send('overlay:progress',{stage:msg.stage,message:msg.message});if(msg.stage==='composite_local')win.hide();}
             else if(msg.event==='result'){finalResult=msg.result;child.stdin.end();}
           }catch{}
         }
@@ -95,6 +95,9 @@ function createWindow() {
   win.loadFile(path.join(__dirname,'..','dist','index.html'), {query:{overlay:'1'}});
 }
 app.whenReady().then(() => {
+  // A local task can hide the overlay to preserve foreground scope.
+  // This explicit stop shortcut remains available without changing focus.
+  globalShortcut.register('CommandOrControl+Shift+F12',()=>{pendingApproval=undefined;activeVoice?.kill();requestCancel(activeAsk);});
   session.defaultSession.setPermissionRequestHandler((_wc,_permission,callback)=>callback(false));
   ipcMain.handle('overlay:resize',(e,open)=>{trusted(e);resize(open===true);});
   ipcMain.handle('overlay:close',e=>{trusted(e);win?.close();});
@@ -110,18 +113,19 @@ app.whenReady().then(() => {
     if(activeAsk || activeVoice) return {ok:false,error:'Bappu is busy.'};
     if(!request || typeof request.question!=='string' || request.question.length>4000) return {ok:false,error:'Invalid question.'};
     if(request.model && (typeof request.model!=='string' || request.model.length>200)) return {ok:false,error:'Invalid model.'};
-    let approvedRoute;
+    let approvedRoute, approvedPlan;
     if(request.approved===true){
       if(!pendingApproval||pendingApproval.question!==request.question||pendingApproval.model!==request.model)return {ok:false,error:'No matching pending task approval.'};
       approvedRoute=pendingApproval.route;
+      approvedPlan=pendingApproval.plan;
     }
     pendingApproval=undefined;lastSources=new Set();
     const hideForDesktop=approvedRoute==='desktop';
     if(hideForDesktop)win.hide();
-    const result=await runBridge({action:'ask',question:request.question,model:request.model,mode:'auto',authorized:!!approvedRoute,approvedRoute},400000,'ask');
-    if(hideForDesktop&&win&&!win.isDestroyed()){win.showInactive();win.setAlwaysOnTop(true);}
-    if(result.pendingRoute&&['workspace','desktop'].includes(result.pendingRoute)){
-      pendingApproval={question:request.question,model:request.model,route:result.pendingRoute};
+    const result=await runBridge({action:'ask',question:request.question,model:request.model,mode:'auto',authorized:!!approvedRoute,approvedRoute,approvedPlan},400000,'ask');
+    if((hideForDesktop||approvedRoute==='composite')&&win&&!win.isDestroyed()){win.showInactive();win.setAlwaysOnTop(true);}
+    if(result.pendingRoute&&['workspace','desktop','composite'].includes(result.pendingRoute)){
+      pendingApproval={question:request.question,model:request.model,route:result.pendingRoute,plan:result.pendingPlan};
     }
     for (const source of result.sources || []) {
       try { const parsed=new URL(source.url); if(parsed.protocol==='https:' && !parsed.username && !parsed.password && (!parsed.port || parsed.port==='443')) lastSources.add(source.url); } catch {}
@@ -135,4 +139,5 @@ app.whenReady().then(() => {
   });
   createWindow();
 });
+app.on('will-quit',()=>globalShortcut.unregisterAll());
 app.on('window-all-closed',()=>{if(activeAsk){requestCancel(activeAsk);activeAsk.once('close',()=>app.quit());}else app.quit();});

@@ -200,7 +200,7 @@ class ScreenAgent:
         if phase in PLANNING_PHASES:
             max_tokens = routing.get("planner_max_tokens", max_tokens)
         repair_errors=[]; usage={}; attempt_usage=[]; started=time.perf_counter()
-        for attempt in range(2 if strict else 1):
+        for attempt in range(3 if strict and phase in PLANNING_PHASES else 2 if strict else 1):
             transport_reasoning = False
             if self._socket:
                 sdk, client = self._connect_sdk()
@@ -251,8 +251,11 @@ class ScreenAgent:
                 break
             except ModelResponseError as exc:
                 repair_errors.append(str(exc))
-                if attempt:raise
+                action_only=("Step check must describe an observable result" in str(exc) and phase in PLANNING_PHASES)
+                if attempt>=2 or (attempt and not action_only):raise
                 user_text += "\nValidation rejected the preceding response (no actions dispatched): " + str(exc)[:500] + "\nReturn a corrected complete object; use the same evidence and goal."
+                if action_only:
+                    user_text += "\nFor every check write the observable AFTER-state, never an instruction starting Click/Tap/Press/Type. Example: 'The display has keyboard focus' rather than 'Click display to ensure focus'. Keep the action itself only in the objective."
         result = parse_response(
             content, capture=capture, send_width=send_width, send_height=send_height,
             coord_mode=coord_mode, text_only=text_only, persistent=persistent,

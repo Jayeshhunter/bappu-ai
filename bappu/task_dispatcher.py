@@ -26,6 +26,7 @@ class TaskRequest:
     workspace_root: Path | None=None
     authorized: bool=False
     approved_route: str | None=None
+    approved_plan: dict | None=None
 
 @dataclass
 class TaskEvents:
@@ -62,8 +63,15 @@ def dispatch_task(request:TaskRequest,events:TaskEvents|None=None):
             from .web_research import LocalResearchModel
             events.emit("route","Understanding your request and choosing tools.")
             router=LocalResearchModel(request.base_url,request.model,min(request.timeout,45))
-            route=request.approved_route if request.authorized and request.approved_route in {"workspace","desktop"} else route_goal(request.goal,router)
+            route=request.approved_route if request.authorized and request.approved_route in {"workspace","desktop","composite"} else route_goal(request.goal,router)
             events.check()
+            from .composite import composite_needed,plan_composite,approval_summary,execute_composite,validate_plan
+            if route=="composite" or composite_needed(request.goal):
+                plan=validate_plan(request.approved_plan,request.goal) if request.authorized and request.approved_plan else plan_composite(request.goal,router,events)
+                if not request.authorized:
+                    return {"status":"needs_approval","pending_route":"composite","pending_plan":plan,"reason":"Approve the ordered task and its scoped local effects.",
+                        "approval_summary":approval_summary(plan,request.goal)}
+                return execute_composite(plan,request.goal,base_url=request.base_url,model=request.model,events=events,timeout=request.timeout)
             # The model chooses a capability, but independent eligibility can
             # prefer the verified create-only tool over general visual input
             # when the requested artifact is exactly within its safe scope.
@@ -158,6 +166,7 @@ def overlay_result(result,model,seconds):
         answer="\n\n".join(lines)
     if not answer:answer=result.get("pause_reason") or result.get("reason") or "Task did not establish completion."
     if status!="completed" and result.get("receipts"):
-        answer+="\n\nVerified steps: "+", ".join(r["op"] for r in result["receipts"])+". Any created files are retained."
+        answer+="\n\nVerified steps: "+", ".join(r.get("op",r.get("tool","stage")) for r in result["receipts"])+". Any created files are retained."
+    if result.get("partial_path") and status!="completed":answer+="\n\nCreated file retained: "+result["partial_path"]
     return {"ok":True,"answer":answer,"status":status,"model":model,"seconds":seconds,"sources":sources,
-            "pendingRoute":result.get("pending_route"),"approvalSummary":result.get("approval_summary")}
+            "pendingRoute":result.get("pending_route"),"approvalSummary":result.get("approval_summary"),"pendingPlan":result.get("pending_plan")}
