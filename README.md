@@ -366,3 +366,25 @@ Official docs:
 The Chrome route has retrieved live retailer pages and verified individual
 offers, but a complete three-alternative recommendation remains unvalidated.
 Unit tests use offline evidence fixtures only.
+
+
+## Shared React / terminal task backend
+
+The floating Electron overlay and CLI use `bappu/task_dispatcher.py` for
+read-only chat, screen questions, Chrome research, and the explicitly authorized
+create-only TEMP note capability. Start the overlay with `npm.cmd run desktop`
+from `second-cursor`. Type or speak into the same selected task mode. Progress
+and cooperative cancellation are surfaced in the UI. Ordinary chat never
+executes commands or purchases. Supported terminal equivalents:
+
+```powershell
+.\.venv\Scripts\python.exe screen_agent.py --chat "Hello Bappu"
+.\.venv\Scripts\python.exe screen_agent.py --screen-question "What is on my screen?"
+.\.venv\Scripts\python.exe screen_agent.py --web-research --research-provider chrome-retailers "Find smartphones in India with at least 16 GB of physical RAM and 256 GB of internal storage. Do not place an order."
+```
+
+For create-only local note execution select the TEMP workspace in the overlay
+and explicitly authorize it, or use the existing CLI `--execute --local-tools`
+flags. The directory must already exist, be empty and be a direct TEMP child.
+Cancel does not reverse completed writes. Hybrid/general desktop execution and
+LangGraph stay CLI-only; they are not silently enabled by overlay Submit.

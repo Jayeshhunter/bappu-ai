@@ -72,6 +72,17 @@ class LocalToolsTests(unittest.TestCase):
             with self.assertRaises(FileExistsError):tools.write_text('Notes/Handover.txt','replacement')
             self.assertEqual(tools.read_text('Notes/Handover.txt'),TEXT)
 
+    def test_cancel_at_safe_checkpoint_preserves_receipts(self):
+        from bappu.task_dispatcher import TaskEvents
+        with TemporaryDirectory() as root:
+            stage=[]
+            def progress(name,_):
+                stage.append(name)
+            state=execute_note(GOAL,root,base_url="http://localhost:1234/api/v1",planner=lambda *_:(plan(),[]),opener=lambda *_:self.fail("must not reopen after cancellation"),events=TaskEvents(progress,lambda:"write_text" in stage))
+            self.assertEqual(state["status"],"cancelled")
+            self.assertEqual([x["op"] for x in state["receipts"]],["mkdir","write_text"])
+            self.assertEqual((Path(root)/"Notes"/"Handover.txt").read_bytes(),TEXT.encode())
+
     def test_cli_real_route_without_visual_agent(self):
         from bappu.cli import main
         with TemporaryDirectory() as root, patch('bappu.local_workspace_tools.execute_note',return_value={'status':'completed'}) as run:

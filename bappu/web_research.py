@@ -400,37 +400,45 @@ def _criteria(goal):
     if not ram or not storage or not re.search(r"\bIndia\b",goal,re.I):raise ResearchError("This guarded smartphone research route requires explicit India physical RAM and internal storage constraints.")
     return int(ram[1]),int(storage[1])
 
-def run_research(goal,*,base_url,model_name=DEFAULT_RESEARCH_MODEL,timeout=45,provider="tavily",model=None,searcher=None,extractor=None,browser_visible=False):
+def run_research(goal,*,base_url,model_name=DEFAULT_RESEARCH_MODEL,timeout=45,provider="tavily",model=None,searcher=None,extractor=None,browser_visible=False,events=None):
     """End-to-end tool-first workflow; partial evidence is never a completed purchase recommendation."""
     begin=time.monotonic();min_ram,min_storage=_criteria(goal);model=model or LocalResearchModel(base_url,model_name,timeout)
     if provider not in {"tavily","firecrawl","chrome","chrome-retailers"}:raise ResearchError("Choose an explicit supported free keyless search provider.")
     if provider in {"chrome","chrome-retailers"}:
         from .chrome_research import chrome_search_queries,chrome_extract_sources
-        searcher=searcher or partial(chrome_search_queries,headless=not browser_visible,retailers_only=provider=="chrome-retailers")
-        extractor=extractor or partial(chrome_extract_sources,headless=not browser_visible)
+        searcher=searcher or partial(chrome_search_queries,headless=not browser_visible,retailers_only=provider=="chrome-retailers",events=events)
+        extractor=extractor or partial(chrome_extract_sources,headless=not browser_visible,events=events)
     else:
         searcher=searcher or (search_queries if provider=="tavily" else firecrawl_search_queries)
         extractor=extractor or (extract_sources if provider=="tavily" else direct_extract_sources)
     result={"provider":provider,"browser_visible":bool(browser_visible and provider in {"chrome","chrome-retailers"}),"mode":"local_read_only_web_research","status":"unverified","user_goal":goal,"minimum_physical_ram_gb":min_ram,"minimum_storage_gb":min_storage,
             "tools":[],"verified_offers":[],"rejected_claims":[],"sources":[],"no_order_placed":True}
     try:
+        if events:events.emit("plan","Planning read-only retailer research.")
         queries=search_plan(goal,model,chrome=provider in {"chrome","chrome-retailers"});result["queries"]=queries
+        if events:events.emit("search","Browsing public retailer pages.")
         searches=searcher(queries,"India");result["tools"].extend(searches)
+        if events:events.check()
         sources=collect_sources(searches)
         result["sources"]=sources
         if not sources:
             reason=next((x["data"].get("reason") for x in searches if x["data"].get("status") in ("rate_limited","provider_blocked","blocked","failed")),None)
             raise ResearchError(reason or "No verified public search sources returned.")
+        if events:events.emit("select","Selecting observed product links.")
         ids=select_sources(goal,sources,model);result["selected_source_ids"]=ids
         # Never fetch a URL outside observed source IDs or invoke an account tool.
+        if events:events.emit("open","Opening exact product pages.")
         extraction,evidence=extractor(sources,ids,"Exact physical RAM storage smartphone India variant current INR price offers stock delivery warranty specifications")
         result["tools"].extend(extraction)
+        if events:events.check()
         result["extracted_sources"]=[{"id":s["id"],"url":s["url"],"chars":len(s["text"])} for s in evidence]
         for source in evidence:
+            if events:events.emit("verify","Verifying offer "+source["id"]+".")
             if not _direct_page(source["url"]):
                 result["rejected_claims"].append({"id":source["id"],"reason":"Not an allowlisted direct product page."});continue
             try:claims=extract_offer_claims(goal,source,model)
             except ResearchError as exc:result["rejected_claims"].append({"id":source["id"],"reason":str(exc)});continue
+            if events:events.check()
             if not claims:result["rejected_claims"].append({"id":source["id"],"reason":"No exact physical-memory offer extracted."})
             for claim in claims:
                 verified,errors=verify_offer(source,claim,min_ram,min_storage)
@@ -439,10 +447,14 @@ def run_research(goal,*,base_url,model_name=DEFAULT_RESEARCH_MODEL,timeout=45,pr
                 elif errors:result["rejected_claims"].append({"id":source["id"],"reason":"; ".join(errors)})
         if len(result["verified_offers"])<3:
             raise ResearchError("Fewer than three independently verified distinct exact-variant retailer offers; no best-value claim.")
+        if events:events.emit("compare","Comparing independently verified offers.")
         result["recommendation"]=recommend(goal,result["verified_offers"],model)
         result["recommended_offer"]=next(x for x in result["verified_offers"] if x["id"]==result["recommendation"]["recommended_id"])
         result["status"]="completed"
-    except Exception as exc:result["reason"]=str(exc)
+    except Exception as exc:
+        from .task_dispatcher import TaskCancelled
+        if isinstance(exc,TaskCancelled):result["status"]="cancelled"
+        result["reason"]=str(exc)
     result["model_calls"]=model.calls
     result["seconds"]=round(time.monotonic()-begin,3)
     return result

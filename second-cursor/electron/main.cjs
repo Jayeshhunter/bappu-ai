@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const root = path.resolve(__dirname, '..', '..');
 const py = path.join(root, '.venv', 'Scripts', 'python.exe');
 const collapsed = { width: 86, height: 92 };
-const expanded = { width: 370, height: 520 };
+const expanded = { width: 400, height: 690 };
 let win, activeVoice, activeAsk; let lastSources = new Set();
 
 function resize(open) {
@@ -31,7 +31,7 @@ function runBridge(request, timeoutMs, tag) {
     });
     if (tag === 'voice') activeVoice = child;
     if (tag === 'ask') activeAsk = child;
-    let out = '', err = '', settled = false;
+    let out = '', err = '', settled = false, finalResult, oversized = false;
     const done = result => {
       if (settled) return;
       settled = true;
@@ -41,20 +41,41 @@ function runBridge(request, timeoutMs, tag) {
       resolve(result);
     };
     const timer = setTimeout(() => {
-      child.kill();
-      done({ok:false,error:'Local operation timed out. Please try again.'});
+      if(tag==='ask'){requestCancel(child); if(win && !win.isDestroyed())win.webContents.send('overlay:progress',{stage:'cancelling',message:'Time limit reached; stopping at next safe checkpoint.'});}
+      else {child.kill();done({ok:false,error:'Local operation timed out. Please try again.'});}
     }, timeoutMs);
     child.stdout.setEncoding('utf8'); child.stderr.setEncoding('utf8');
-    child.stdout.on('data', data => {out += data; if(out.length > 1000000){child.kill();done({ok:false,error:'Response exceeded size limit.'});}});
+    child.stdout.on('data', data => {
+      if(oversized)return;
+      out += data;
+      if(out.length > 1000000){oversized=true;out='';if(tag==='ask')requestCancel(child);else child.kill();return;}
+      if(tag==='ask'){
+        let i;
+        while((i=out.indexOf('\n'))>=0){
+          const line=out.slice(0,i).trim();out=out.slice(i+1);
+          if(!line)continue;
+          try{
+            const msg=JSON.parse(line);
+            if(msg.event==='progress' && win && !win.isDestroyed())win.webContents.send('overlay:progress',{stage:msg.stage,message:msg.message});
+            else if(msg.event==='result'){finalResult=msg.result;child.stdin.end();}
+          }catch{}
+        }
+      }
+    });
     child.stderr.on('data', data => {err = (err+data).slice(-800);});
     child.on('error', e => done({ok:false,error:e.message}));
     child.on('close', () => {
-      try { done(JSON.parse(out.trim())); }
+      try { if(oversized){done({ok:false,error:'Response exceeded size limit.'});return;} done(tag==='ask' ? (finalResult || {ok:false,error:err.trim()||'No final task result.'}) : JSON.parse(out.trim())); }
       catch { done({ok:false,error: child.killed ? 'Cancelled.' : (err.trim() || 'Invalid response from local bridge.')}); }
     });
     child.stdin.on('error', () => {});
-    child.stdin.end(JSON.stringify(request));
+    if(tag==='ask')child.stdin.write(JSON.stringify({...request,stream:true})+'\n');
+    else child.stdin.end(JSON.stringify(request)+'\n');
   });
+}
+
+function requestCancel(child) {
+  if(child && !child.stdin.destroyed && child.stdin.writable)child.stdin.write(JSON.stringify({action:'cancel'})+'\n');
 }
 
 function createWindow() {
@@ -70,7 +91,7 @@ function createWindow() {
   win.webContents.on('will-navigate', e => e.preventDefault());
   win.on('page-title-updated', e => e.preventDefault());
   win.once('ready-to-show', () => { win.show(); win.setAlwaysOnTop(true); });
-  win.on('closed', () => {activeVoice?.kill();activeAsk?.kill();win=undefined;});
+  win.on('closed', () => {activeVoice?.kill();requestCancel(activeAsk);win=undefined;});
   win.loadFile(path.join(__dirname,'..','dist','index.html'), {query:{overlay:'1'}});
 }
 app.whenReady().then(() => {
@@ -83,14 +104,19 @@ app.whenReady().then(() => {
     if(activeVoice || activeAsk) return {ok:false,error:'Bappu is busy.'};
     return runBridge({action:'transcribe'},24000,'voice');
   });
-  ipcMain.handle('overlay:cancel',e=>{trusted(e);activeVoice?.kill();activeAsk?.kill();});
+  ipcMain.handle('overlay:cancel',e=>{trusted(e);activeVoice?.kill();requestCancel(activeAsk);});
   ipcMain.handle('overlay:ask',async(e,request)=>{
     trusted(e);
     if(activeAsk || activeVoice) return {ok:false,error:'Bappu is busy.'};
     if(!request || typeof request.question!=='string' || request.question.length>4000) return {ok:false,error:'Invalid question.'};
     if(request.model && (typeof request.model!=='string' || request.model.length>200)) return {ok:false,error:'Invalid model.'};
+    const mode=request.mode||'chat';
+    if(!['chat','screen','research','workspace'].includes(mode))return {ok:false,error:'Unsupported mode.'};
+    if(mode==='workspace' && (request.authorized!==true || typeof request.workspaceRoot!=='string' || !path.isAbsolute(request.workspaceRoot)))return {ok:false,error:'Authorize an existing empty TEMP workspace first.'};
+    if(mode!=='workspace' && request.authorized===true)return {ok:false,error:'Unexpected execution authorization.'};
+    if(mode==='research' && !['chrome','chrome-retailers'].includes(request.researchProvider))return {ok:false,error:'Choose Chrome research.'};
     lastSources = new Set();
-    const result = await runBridge({action:'ask',question:request.question,model:request.model,includeScreen:request.includeScreen===true,webResearch:request.webResearch===true},request.webResearch===true?250000:135000,'ask');
+    const result = await runBridge({action:'ask',question:request.question,model:request.model,mode,researchProvider:request.researchProvider,browserVisible:mode==='research'&&request.browserVisible===true,workspaceRoot:mode==='workspace'?request.workspaceRoot:undefined,authorized:mode==='workspace'&&request.authorized===true},mode==='research'||mode==='workspace'?250000:135000,'ask');
     for (const source of result.sources || []) {
       try { const parsed=new URL(source.url); if(parsed.protocol==='https:' && !parsed.username && !parsed.password && (!parsed.port || parsed.port==='443')) lastSources.add(source.url); } catch {}
     }
@@ -103,4 +129,4 @@ app.whenReady().then(() => {
   });
   createWindow();
 });
-app.on('window-all-closed',()=>app.quit());
+app.on('window-all-closed',()=>{if(activeAsk){requestCancel(activeAsk);activeAsk.once('close',()=>app.quit());}else app.quit();});

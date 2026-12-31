@@ -91,11 +91,12 @@ def _visit(browser,url,retailer,*,collect_links=False):
         return {"status":"failed","url":url,"reason":str(exc)[:300]}
     finally:context.close()
 
-def chrome_search_queries(queries,country=None,*,headless=True,retailers_only=False):
+def chrome_search_queries(queries,country=None,*,headless=True,retailers_only=False,events=None):
     """One Google browser search then independent first-party retailer searches.
     A blocked site is not revisited or challenged; no identity rotation or API."""
     out=[]
     if not retailers_only:
+        if events:events.emit('browse','Opening Google search.')
         query=safe_query(queries[0]);start=time.monotonic()
         try:data=_search_google_sync(query,headless=headless)
         except Exception as exc:data={"status":"failed","reason":str(exc)[:300]}
@@ -109,6 +110,7 @@ def chrome_search_queries(queries,country=None,*,headless=True,retailers_only=Fa
         try:
             for retailer,prefix in RETAIL_SEARCH.items():
                 if retailers_only and retailer not in {"amazon.in","flipkart.com"}:continue
+                if events:events.emit("browse","Searching "+retailer+".")
                 url=prefix+quote_plus(terms);start=time.monotonic()
                 try:data=_visit(browser,url,retailer,collect_links=True)
                 except (ValueError,OSError) as exc:data={"status":"failed","reason":str(exc)[:300],"url":url}
@@ -121,7 +123,7 @@ def chrome_search_queries(queries,country=None,*,headless=True,retailers_only=Fa
             row['data']['results']=[r for r in row['data']['results'] if _retailer(r.get('url','')) not in denied]
     return out
 
-def chrome_extract_sources(sources,ids,query,*,headless=True):
+def chrome_extract_sources(sources,ids,query,*,headless=True,events=None):
     from .web_research import _retailer,_direct_page,ResearchError
     by_id={r["id"]:r for r in sources}
     if not ids or len(ids)>8 or len(set(ids))!=len(ids) or any(i not in by_id for i in ids):
@@ -133,6 +135,7 @@ def chrome_extract_sources(sources,ids,query,*,headless=True):
             for i in ids:
                 source=by_id[i];url=source["url"];retailer=_retailer(url)
                 if not retailer or retailer in blocked or not _direct_page(url) or not allowed_url(url,retailer):continue
+                if events:events.emit("browse","Reading observed product "+i+".")
                 start=time.monotonic()
                 try:data=_visit(browser,url,retailer)
                 except (ValueError,OSError) as exc:data={"status":"failed","reason":str(exc)[:300],"url":url}

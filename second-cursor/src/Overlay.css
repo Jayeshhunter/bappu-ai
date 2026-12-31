@@ -38,3 +38,7 @@ html.overlay-root, html.overlay-root body, html.overlay-root #root{background:tr
 .loading{display:flex;gap:6px;padding:10px;justify-content:center}.loading span{width:6px;height:6px;background:#8ea0ff;border-radius:50%;animation:loading 1s infinite}.loading span:nth-child(2){animation-delay:.15s}.loading span:nth-child(3){animation-delay:.3s}@keyframes loading{50%{opacity:.25;transform:translateY(-4px)}}
 
 .overlay-sources{display:flex;flex-direction:column;gap:5px;margin:8px 0}.overlay-sources button{font-size:11px;color:#a9c1ff;text-align:left;background:transparent;border:0;padding:3px 0;cursor:pointer;overflow-wrap:anywhere}
+
+.model-label input {width:100%;box-sizing:border-box;background:#18213a;color:#e7eafa;border:1px solid #394568;border-radius:6px;padding:6px;}
+.overlay-content {overflow-y:auto;}
+.overlay-response p {white-space:pre-wrap;}

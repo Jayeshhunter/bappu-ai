@@ -1,15 +1,17 @@
-"""Local, read-only voice overlay bridge. JSON over stdio; no desktop action dispatch."""
+"""Trusted overlay transport for shared Bappu application tasks."""
 from __future__ import annotations
 
 import json
 import os
 import sys
 import time
+from threading import Event,Thread
 from pathlib import Path
 from urllib.parse import urlsplit
 
 from .config import PROJECT_ROOT, DEFAULT_BASE_URL
-from .lmstudio_http import _http_json, _extract_response_text, normalize_base_url
+from .lmstudio_http import _http_json, normalize_base_url
+from .task_dispatcher import TaskRequest,TaskEvents,dispatch_task,overlay_result
 
 DEFAULT_VOSK = PROJECT_ROOT / "models" / "vosk-model-small-en-us-0.15"
 
@@ -63,68 +65,65 @@ def transcribe():
     return {"ok": True, "transcript": text}
 
 
-def ask(request):
-    question = request.get("question", "")
-    if not isinstance(question, str) or not question.strip() or len(question) > 4000:
-        raise ValueError("Enter a question between 1 and 4000 characters.")
-    question = question.strip()
-    base, key = connection()
-    models = loaded_models(base, key)
-    ids = [m["id"] for m in models]
-    wanted = request.get("model") or os.environ.get("BAPPU_OVERLAY_MODEL")
-    if wanted and wanted not in ids:
-        raise ValueError("The selected model is not loaded in LM Studio.")
-    if not ids:
-        raise RuntimeError("Load a model in LM Studio first.")
-    model = wanted or next((m for m in ids if "qwen3-vl-4b" in m), ids[0])
-    began = time.monotonic()
-    if request.get("webResearch") is True:
-        if request.get("includeScreen") is True:
-            raise ValueError("Web research and desktop screenshots are separate modes.")
-        from .web_mcp_client import answer as web_answer
-        try:
-            result = web_answer(question, base, key, model)
-        except Exception as exc:
-            raise RuntimeError("Web MCP request failed: " + str(exc)[:500]) from exc
-        return {"ok": True, **result, "model": model, "seconds": round(time.monotonic()-began, 2)}
-    if request.get("includeScreen") is True:
-        from .agent import ScreenAgent
-        from .imaging import capture_screen
-        image, info = capture_screen()
-        with ScreenAgent(base_url=base, model=model, api_key=key, max_tokens=2048, timeout=90) as agent:
-            response = agent.analyze("Answer the user's question using the screenshot. Do not claim or execute actions. " + question,
-                                     image, info, max_side=1440)
-        answer = response.answer
-    else:
-        payload = {"model": model, "input": question, "system_prompt":
-                   "You are Bappu, a local desktop assistant. Answer clearly and briefly. "
-                   "You cannot execute actions or access the desktop in this response. Never claim completion of actions.",
-                   "temperature": 0.2, "max_output_tokens": 2048, "store": False}
-        response = _http_json(base + "/chat", payload, api_key=key, timeout=120)
-        answer = _extract_response_text(response)
-    if not isinstance(answer, str) or not answer.strip():
-        raise RuntimeError("The model returned no final answer.")
-    return {"ok": True, "answer": answer.strip(), "model": model,
-            "seconds": round(time.monotonic() - began, 2)}
+def ask(request,events=None):
+    question=request.get("question","")
+    if not isinstance(question,str) or not question.strip() or len(question)>4000:raise ValueError("Enter a question between 1 and 4000 characters.")
+    mode=request.get("mode")
+    if mode is None:
+        if request.get("webResearch") is True and request.get("includeScreen") is True:raise ValueError("Web research and desktop screenshots are separate modes.")
+        mode="research" if request.get("webResearch") is True else "screen" if request.get("includeScreen") is True else "chat"
+    if mode not in {"chat","screen","research","workspace"}:raise ValueError("Unsupported overlay mode.")
+    if request.get("authorized") is True and mode!="workspace":raise ValueError("Unexpected execution authorization.")
+    base,key=connection()
+    models=loaded_models(base,key);ids=[m["id"] for m in models]
+    wanted=request.get("model") or os.environ.get("BAPPU_OVERLAY_MODEL")
+    if wanted and wanted not in ids:raise ValueError("The selected model is not loaded in LM Studio.")
+    if not ids:raise RuntimeError("Load a model in LM Studio first.")
+    model=wanted or next((m for m in ids if "qwen3-vl-4b" in m),ids[0])
+    root=request.get("workspaceRoot")
+    if root is not None and (not isinstance(root,str) or len(root)>1024):raise ValueError("Invalid workspace root.")
+    if mode=="workspace" and (request.get("authorized") is not True or not root):raise ValueError("Explicitly authorize an existing empty TEMP workspace.")
+    provider=request.get("researchProvider","chrome-retailers")
+    if provider not in {"chrome","chrome-retailers"}:raise ValueError("Overlay web research is Chrome-only.")
+    began=time.monotonic()
+    task=TaskRequest(mode,question.strip(),base,model,120 if mode=="chat" else 90 if mode=="screen" else 45,key,
+        research_provider=provider,browser_visible=request.get("browserVisible") is True,
+        workspace_root=Path(root) if root else None,authorized=request.get("authorized") is True)
+    result=dispatch_task(task,events)
+    return overlay_result(result,model,round(time.monotonic()-began,2))
 
 
 def main():
+    streaming=False
     try:
-        request = json.load(sys.stdin)
-        if not isinstance(request, dict):
-            raise ValueError("Expected a JSON object.")
-        action = request.get("action")
-        if action == "health":
-            result = health()
-        elif action == "transcribe":
-            result = transcribe()
-        elif action == "ask":
-            result = ask(request)
-        else:
-            raise ValueError("Unsupported overlay operation.")
-    except (ValueError, RuntimeError, OSError, ImportError) as exc:
-        result = {"ok": False, "error": str(exc)}
-    print(json.dumps(result, ensure_ascii=True), flush=True)
+        request=json.loads(sys.stdin.readline())
+        if not isinstance(request,dict):raise ValueError("Expected a JSON object.")
+        action=request.get("action")
+        if action=="health":result=health()
+        elif action=="transcribe":result=transcribe()
+        elif action=="ask":
+            streaming=request.get("stream") is True
+            if streaming:
+                stop=Event()
+                def listen():
+                    try:
+                        pending=b""
+                        while True:
+                            chunk=os.read(sys.stdin.fileno(),4096)
+                            if not chunk:break
+                            pending+=chunk
+                            while b"\n" in pending:
+                                line,pending=pending.split(b"\n",1)
+                                if json.loads(line).get("action")=="cancel":stop.set();return
+                    except (ValueError,AttributeError,OSError):stop.set()
+                Thread(target=listen,daemon=True).start()
+                def progress(stage,message):
+                    print(json.dumps({"event":"progress","stage":stage,"message":message},ensure_ascii=True),flush=True)
+                result=ask(request,TaskEvents(progress,stop.is_set))
+            else:result=ask(request)
+        else:raise ValueError("Unsupported overlay operation.")
+    except (ValueError,RuntimeError,OSError,ImportError) as exc:result={"ok":False,"error":str(exc)}
+    print(json.dumps({"event":"result","result":result} if streaming else result,ensure_ascii=True),flush=True)
     return 0 if result["ok"] else 1
 
 

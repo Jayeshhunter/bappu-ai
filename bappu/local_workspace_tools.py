@@ -184,11 +184,12 @@ def predict_plan(goal,contract,*,base_url,model=DEFAULT_TOOL_MODEL,timeout=35,ma
                 user+="\nThe previous response was rejected before any tool ran: "+str(exc)+" Return the corrected full JSON plan."
     raise AssertionError("Unreachable plan loop.")
 
-def execute_note(goal,root,*,base_url,model=DEFAULT_TOOL_MODEL,planner=None,opener=None,timeout=35):
+def execute_note(goal,root,*,base_url,model=DEFAULT_TOOL_MODEL,planner=None,opener=None,timeout=35,events=None):
     """Return only verified outcomes, plus explicit partial receipts on failure."""
     start=time.monotonic();tools=WorkspaceTools(root);contract=parse_note_contract(goal,tools.root)
     state={"status":"paused","mode":"local_workspace_tools","model":model,"receipts":[],"calls":[],"verification":{}}
     try:
+        if events:events.emit("plan","Planning exact create-only workspace operations.")
         if planner is None:
             actions,calls=predict_plan(goal,contract,base_url=base_url,model=model,timeout=timeout)
         else:
@@ -198,6 +199,7 @@ def execute_note(goal,root,*,base_url,model=DEFAULT_TOOL_MODEL,planner=None,open
         relative=contract["relative_file"];written=actions[1]["text"]
         for action in actions:
             op=action["op"];path=action["path"]
+            if events:events.emit(op,"Running "+op+" in authorized workspace.")
             if op=="mkdir":tools.mkdir(path)
             elif op=="write_text":tools.write_text(path,action["text"])
             elif op=="verify_text":
@@ -206,10 +208,11 @@ def execute_note(goal,root,*,base_url,model=DEFAULT_TOOL_MODEL,planner=None,open
                 state["verification"]["disk_verified"]=True
             elif op=="open_notepad":
                 if not state["verification"].get("disk_verified"):raise WorkspaceToolError("Disk verification required before open.")
-                if opener is None:
+                real_opener=opener is None
+                if real_opener:
                     from .notepad_verifier import open_and_verify_notepad
                     opener=open_and_verify_notepad
-                proof=opener(tools.path(path,existing=True),written)
+                proof=opener(tools.path(path,existing=True),written,events=events) if events and real_opener else opener(tools.path(path,existing=True),written)
                 state["verification"]["notepad"]=proof
                 if not isinstance(proof,dict) or not proof.get("verified"):
                     raise WorkspaceToolError("Actual Notepad reopen/content verification did not succeed: "+str(proof.get("reason") if isinstance(proof,dict) else "no proof"))
@@ -222,6 +225,8 @@ def execute_note(goal,root,*,base_url,model=DEFAULT_TOOL_MODEL,planner=None,open
             state["receipts"].append({"op":op,"path":path,"status":"verified"})
     except (Exception,KeyboardInterrupt) as exc:
         if getattr(exc,"attempts",None):state["calls"]=exc.attempts
+        from .task_dispatcher import TaskCancelled
+        if isinstance(exc,TaskCancelled):state["status"]="cancelled"
         state["pause_reason"]=str(exc) or type(exc).__name__
         state["verification"]["status"]="unverified"
     state["elapsed_seconds"]=round(time.monotonic()-start,3)

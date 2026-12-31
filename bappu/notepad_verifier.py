@@ -75,7 +75,7 @@ def _document_text(provider,hwnd,filename,identity):
     if selected_after!=selected:return None
     return text if isinstance(text,str) and len(text)<=8192 else None
 
-def open_and_verify_notepad(path,expected,*,wait_seconds=30,idle_wait_seconds=30):
+def open_and_verify_notepad(path,expected,*,wait_seconds=30,idle_wait_seconds=30,events=None):
     """Explicit exact-file launch, then a new matching tab and equal editor text.
 
     No shell invocation or synthetic keys. If user input occurs during launch
@@ -92,6 +92,7 @@ def open_and_verify_notepad(path,expected,*,wait_seconds=30,idle_wait_seconds=30
         provider=WindowsControls()
         until=time.monotonic()+idle_wait_seconds
         while time.monotonic()<until:
+            if events:events.check()
             idle,stamp=_idle_ms()
             if idle>=2500:break
             time.sleep(.25)
@@ -104,10 +105,12 @@ def open_and_verify_notepad(path,expected,*,wait_seconds=30,idle_wait_seconds=30
         _,latest=_idle_ms()
         if latest!=stamp:return {"verified":False,"reason":"User input interrupted Notepad setup; saved file left unchanged."}
         # Exact approved file argument, never model-supplied command line.
+        if events:events.check()
         subprocess.Popen([str(executable),str(path)],shell=False)
         end=time.monotonic()+wait_seconds
         last="No new selected exact-name Notepad tab was established."
         while time.monotonic()<end:
+            if events:events.check()
             _,current=_idle_ms()
             if current!=stamp:return {"verified":False,"reason":"User input interrupted Notepad verification; no further desktop action."}
             try:
